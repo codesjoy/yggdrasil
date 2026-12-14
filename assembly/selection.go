@@ -19,7 +19,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
+	"github.com/codesjoy/yggdrasil/v3/capabilities"
 	"github.com/codesjoy/yggdrasil/v3/config"
 	"github.com/codesjoy/yggdrasil/v3/internal/settings"
 	"github.com/codesjoy/yggdrasil/v3/module"
@@ -27,24 +29,25 @@ import (
 
 const (
 	stagePlan = "plan"
+)
 
-	capLoggerHandler = "observability.logger.handler"
-	capLoggerWriter  = "observability.logger.writer"
-	capTracer        = "observability.otel.tracer_provider"
-	capMeter         = "observability.otel.meter_provider"
-	capStatsHandler  = "observability.stats.handler"
-	capSecurity      = "security.profile.provider"
-	capMarshaler     = "marshaler.scheme"
-	capServerTrans   = "transport.server.provider"
-	capClientTrans   = "transport.client.provider"
-	capUnaryServer   = "rpc.interceptor.unary_server"
-	capStreamServer  = "rpc.interceptor.stream_server"
-	capUnaryClient   = "rpc.interceptor.unary_client"
-	capStreamClient  = "rpc.interceptor.stream_client"
-	capRESTMW        = "transport.rest.middleware"
-	capRegistry      = "discovery.registry.provider"
-	capResolver      = "discovery.resolver.provider"
-	capBalancer      = "transport.balancer.provider"
+var (
+	capLoggerHandler = capabilities.LoggerHandlerSpec.Name
+	capLoggerWriter  = capabilities.LoggerWriterSpec.Name
+	capTracer        = capabilities.TracerProviderSpec.Name
+	capMeter         = capabilities.MeterProviderSpec.Name
+	capStatsHandler  = capabilities.StatsHandlerSpec.Name
+	capMarshaler     = capabilities.MarshalerSchemeSpec.Name
+	capServerTrans   = capabilities.TransportServerProviderSpec.Name
+	capClientTrans   = capabilities.TransportClientProviderSpec.Name
+	capUnaryServer   = capabilities.UnaryServerInterceptorSpec.Name
+	capStreamServer  = capabilities.StreamServerInterceptorSpec.Name
+	capUnaryClient   = capabilities.UnaryClientInterceptorSpec.Name
+	capStreamClient  = capabilities.StreamClientInterceptorSpec.Name
+	capRESTMW        = capabilities.RESTMiddlewareSpec.Name
+	capRegistry      = capabilities.RegistryProviderSpec.Name
+	capResolver      = capabilities.ResolverProviderSpec.Name
+	capBalancer      = capabilities.BalancerProviderSpec.Name
 
 	chainUnaryServer  = capUnaryServer
 	chainStreamServer = capStreamServer
@@ -78,6 +81,11 @@ var businessInputPaths = []string{
 	"yggdrasil.server",
 	"yggdrasil.transports",
 }
+
+var (
+	builtInPlannerRegistry = sync.OnceValue(newDefaultPlannerRegistry)
+	splitPathCache         sync.Map
+)
 
 type templateSelection struct {
 	Name    string
@@ -210,13 +218,8 @@ func defaultObservableTemplates(includeREST bool) map[string]templateSelection {
 }
 
 func (p *planner) resolveDefaults() error {
-	for _, capability := range []string{
-		capLoggerHandler,
-		capLoggerWriter,
-		capTracer,
-		capMeter,
-		capRegistry,
-	} {
+	for _, declaration := range defaultDeclarations {
+		capability := declaration.capability
 		value, source, err := p.selectDefault(capability)
 		if err != nil {
 			return err
@@ -393,41 +396,35 @@ func (p *planner) uniqueCapabilityProviderName(
 	mod module.Module,
 	capability string,
 ) (string, bool) {
-	names := p.activationIndex.capabilityNames[mod.Name()][capability]
-	if len(names) != 1 {
-		return "", false
+	var providerName string
+	for _, item := range p.activationIndex.capabilitiesForModule(mod.Name()) {
+		if p.activationIndex.capabilitySpecs[item.specID].Name != capability {
+			continue
+		}
+		if providerName != "" && providerName != item.name {
+			return "", false
+		}
+		providerName = item.name
 	}
-	return names[0], true
+	return providerName, providerName != ""
 }
 
 func capabilityConfigPaths(capability string) []string {
-	switch capability {
-	case capLoggerHandler:
-		return []string{"yggdrasil.observability.logging.handlers.default.type"}
-	case capLoggerWriter:
-		return []string{"yggdrasil.observability.logging.writers.default.type"}
-	case capTracer:
-		return []string{"yggdrasil.observability.telemetry.tracer"}
-	case capMeter:
-		return []string{"yggdrasil.observability.telemetry.meter"}
-	case capRegistry:
-		return []string{"yggdrasil.discovery.registry.type"}
-	default:
-		return nil
+	for _, declaration := range defaultDeclarations {
+		if declaration.capability == capability {
+			return declaration.paths
+		}
 	}
+	return nil
 }
 
 func fallbackDefault(capability string, available []string) (string, bool) {
 	var preferred []string
-	switch capability {
-	case capLoggerHandler:
-		preferred = []string{"text", "json"}
-	case capLoggerWriter:
-		preferred = []string{"console", "file"}
-	case capTracer, capMeter:
-		preferred = []string{"otel"}
-	case capRegistry:
-		preferred = []string{"multi_registry"}
+	for _, declaration := range defaultDeclarations {
+		if declaration.capability == capability {
+			preferred = declaration.preferred
+			break
+		}
 	}
 	for _, candidate := range preferred {
 		if providerAvailable(available, candidate) {
@@ -479,25 +476,12 @@ func (p *planner) requireProvider(capability, name string) error {
 }
 
 func isDefaultSelectable(capability string) bool {
-	switch capability {
-	case capLoggerHandler, capLoggerWriter, capTracer, capMeter, capRegistry:
-		return true
-	default:
-		return false
-	}
+	return len(capabilityConfigPaths(capability)) != 0
 }
 
 func (p *planner) resolveChains() error {
-	paths := []string{
-		chainUnaryServer,
-		chainStreamServer,
-		chainUnaryClient,
-		chainStreamClient,
-		chainRESTAll,
-		chainRESTRPC,
-		chainRESTWeb,
-	}
-	for _, path := range paths {
+	for _, declaration := range chainDeclarations {
+		path := declaration.path
 		chain, source, err := p.selectChain(path)
 		if err != nil {
 			return err
@@ -520,23 +504,15 @@ func (p *planner) resolveChains() error {
 }
 
 func (p *planner) selectChain(path string) (Chain, string, error) {
-	if forced, ok := p.codeOverrides.ForcedTemplates[path]; ok {
-		return p.expandTemplate(path, forced, "code_override")
+	selection := p.explicitChain(path)
+	if selection.err != nil {
+		return Chain{}, "", selection.err
 	}
-	if forced, ok := p.configOverrides.ForcedTemplates[path]; ok {
-		return p.expandTemplate(path, forced, "config_override")
-	}
-	if selection, ok, err := explicitTemplateValue(p.input.Snapshot, path); err != nil {
-		return Chain{}, "", err
-	} else if ok {
-		return p.expandTemplate(path, selection, "explicit_config")
-	}
-
-	if items, ok := explicitChainValue(p.input.Resolved, p.input.Snapshot, path); ok {
-		if err := p.validateChainItems(path, items); err != nil {
+	if selection.selected {
+		if err := p.validateChainItems(path, selection.chain.Items); err != nil {
 			return Chain{}, "", err
 		}
-		return Chain{Items: append([]string(nil), items...)}, "explicit_config", nil
+		return selection.chain, selection.source, nil
 	}
 
 	if _, disabled := p.codeOverrides.DisabledAuto[path]; !disabled {
@@ -609,179 +585,65 @@ func (p *planner) validateChainItems(path string, items []string) error {
 }
 
 func chainConfigPaths(path string) []string {
-	switch path {
-	case chainUnaryServer:
-		return []string{
-			"yggdrasil.server.interceptors.unary",
-			"yggdrasil.extensions.interceptors.unary_server",
+	for _, declaration := range chainDeclarations {
+		if declaration.path == path {
+			return declaration.paths
 		}
-	case chainStreamServer:
-		return []string{
-			"yggdrasil.server.interceptors.stream",
-			"yggdrasil.extensions.interceptors.stream_server",
-		}
-	case chainUnaryClient:
-		return []string{
-			"yggdrasil.clients.defaults.interceptors.unary",
-			"yggdrasil.extensions.interceptors.unary_client",
-		}
-	case chainStreamClient:
-		return []string{
-			"yggdrasil.clients.defaults.interceptors.stream",
-			"yggdrasil.extensions.interceptors.stream_client",
-		}
-	case chainRESTAll:
-		return []string{
-			"yggdrasil.transports.http.rest.middleware.all",
-			"yggdrasil.extensions.middleware.rest_all",
-		}
-	case chainRESTRPC:
-		return []string{
-			"yggdrasil.transports.http.rest.middleware.rpc",
-			"yggdrasil.extensions.middleware.rest_rpc",
-		}
-	case chainRESTWeb:
-		return []string{
-			"yggdrasil.transports.http.rest.middleware.web",
-			"yggdrasil.extensions.middleware.rest_web",
-		}
-	default:
-		return nil
 	}
+	return nil
 }
 
 func extensionTemplateConfigPath(path string) string {
-	switch path {
-	case chainUnaryServer:
-		return "yggdrasil.extensions.interceptors.unary_server"
-	case chainStreamServer:
-		return "yggdrasil.extensions.interceptors.stream_server"
-	case chainUnaryClient:
-		return "yggdrasil.extensions.interceptors.unary_client"
-	case chainStreamClient:
-		return "yggdrasil.extensions.interceptors.stream_client"
-	case chainRESTAll:
-		return "yggdrasil.extensions.middleware.rest_all"
-	case chainRESTRPC:
-		return "yggdrasil.extensions.middleware.rest_rpc"
-	case chainRESTWeb:
-		return "yggdrasil.extensions.middleware.rest_web"
-	default:
+	paths := chainConfigPaths(path)
+	if len(paths) == 0 {
 		return ""
 	}
+	return paths[len(paths)-1]
 }
 
 func capabilityForChain(path string) string {
-	switch path {
-	case chainRESTAll, chainRESTRPC, chainRESTWeb:
-		return capRESTMW
-	default:
-		return path
+	for _, declaration := range chainDeclarations {
+		if declaration.path == path {
+			return declaration.capability
+		}
 	}
+	return path
 }
 
 func explicitDefaultValue(
-	resolved settings.Resolved,
-	snap config.Snapshot,
-	capability string,
+	resolved settings.Resolved, snap config.Snapshot, capability string,
 ) (string, bool) {
-	switch capability {
-	case capLoggerHandler:
-		if !pathExists(snap, "yggdrasil.observability.logging.handlers.default.type") {
+	for _, declaration := range defaultDeclarations {
+		if declaration.capability != capability {
+			continue
+		}
+		if !pathExists(snap, declaration.paths[0]) {
 			return "", false
 		}
-		value := normalizedHandlerType(resolved.Logging.Handlers["default"].Type)
+		value := declaration.value(resolved)
 		return value, value != ""
-	case capLoggerWriter:
-		if !pathExists(snap, "yggdrasil.observability.logging.writers.default.type") {
-			return "", false
-		}
-		value := resolved.Logging.Writers["default"].Type
-		return value, value != ""
-	case capTracer:
-		if !pathExists(snap, "yggdrasil.observability.telemetry.tracer") {
-			return "", false
-		}
-		return resolved.Telemetry.Tracer, resolved.Telemetry.Tracer != ""
-	case capMeter:
-		if !pathExists(snap, "yggdrasil.observability.telemetry.meter") {
-			return "", false
-		}
-		return resolved.Telemetry.Meter, resolved.Telemetry.Meter != ""
-	case capRegistry:
-		if !pathExists(snap, "yggdrasil.discovery.registry.type") {
-			return "", false
-		}
-		return resolved.Discovery.Registry.Type, resolved.Discovery.Registry.Type != ""
-	default:
-		return "", false
 	}
+	return "", false
 }
 
 func explicitChainValue(
-	resolved settings.Resolved,
-	snap config.Snapshot,
-	path string,
+	resolved settings.Resolved, snap config.Snapshot, path string,
 ) ([]string, bool) {
-	switch path {
-	case chainUnaryServer:
-		if !isExplicitOrderListPath(snap, "yggdrasil.server.interceptors.unary") &&
-			!isExplicitOrderListPath(snap, "yggdrasil.extensions.interceptors.unary_server") {
+	for _, declaration := range chainDeclarations {
+		if declaration.path != path {
+			continue
+		}
+		items, available := declaration.items(resolved)
+		if !available {
 			return nil, false
 		}
-		return append([]string(nil), resolved.Server.Interceptors.Unary...), true
-	case chainStreamServer:
-		if !isExplicitOrderListPath(snap, "yggdrasil.server.interceptors.stream") &&
-			!isExplicitOrderListPath(snap, "yggdrasil.extensions.interceptors.stream_server") {
-			return nil, false
+		for _, configPath := range declaration.paths {
+			if isExplicitOrderListPath(snap, configPath) {
+				return append([]string(nil), items...), true
+			}
 		}
-		return append([]string(nil), resolved.Server.Interceptors.Stream...), true
-	case chainUnaryClient:
-		if !isExplicitOrderListPath(snap, "yggdrasil.clients.defaults.interceptors.unary") &&
-			!isExplicitOrderListPath(snap, "yggdrasil.extensions.interceptors.unary_client") {
-			return nil, false
-		}
-		return append(
-			[]string(nil),
-			resolved.Root.Yggdrasil.Clients.Defaults.Interceptors.Unary...), true
-	case chainStreamClient:
-		if !isExplicitOrderListPath(snap, "yggdrasil.clients.defaults.interceptors.stream") &&
-			!isExplicitOrderListPath(snap, "yggdrasil.extensions.interceptors.stream_client") {
-			return nil, false
-		}
-		return append(
-			[]string(nil),
-			resolved.Root.Yggdrasil.Clients.Defaults.Interceptors.Stream...), true
-	case chainRESTAll:
-		if resolved.Transports.Rest == nil {
-			return nil, false
-		}
-		if !isExplicitOrderListPath(snap, "yggdrasil.transports.http.rest.middleware.all") &&
-			!isExplicitOrderListPath(snap, "yggdrasil.extensions.middleware.rest_all") {
-			return nil, false
-		}
-		return append([]string(nil), resolved.Transports.Rest.Middleware.All...), true
-	case chainRESTRPC:
-		if resolved.Transports.Rest == nil {
-			return nil, false
-		}
-		if !isExplicitOrderListPath(snap, "yggdrasil.transports.http.rest.middleware.rpc") &&
-			!isExplicitOrderListPath(snap, "yggdrasil.extensions.middleware.rest_rpc") {
-			return nil, false
-		}
-		return append([]string(nil), resolved.Transports.Rest.Middleware.RPC...), true
-	case chainRESTWeb:
-		if resolved.Transports.Rest == nil {
-			return nil, false
-		}
-		if !isExplicitOrderListPath(snap, "yggdrasil.transports.http.rest.middleware.web") &&
-			!isExplicitOrderListPath(snap, "yggdrasil.extensions.middleware.rest_web") {
-			return nil, false
-		}
-		return append([]string(nil), resolved.Transports.Rest.Middleware.Web...), true
-	default:
-		return nil, false
 	}
+	return nil, false
 }
 
 func explicitTemplateValue(snap config.Snapshot, path string) (templateSelection, bool, error) {
@@ -789,7 +651,7 @@ func explicitTemplateValue(snap config.Snapshot, path string) (templateSelection
 	if configPath == "" {
 		return templateSelection{}, false, nil
 	}
-	section := snap.Section(splitDotPath(configPath)...)
+	section := snap.Section(cachedSplitDotPath(configPath)...)
 	if section.Empty() {
 		return templateSelection{}, false, nil
 	}
@@ -833,7 +695,7 @@ func explicitTemplateValue(snap config.Snapshot, path string) (templateSelection
 }
 
 func isExplicitOrderListPath(snap config.Snapshot, dotPath string) bool {
-	section := snap.Section(splitDotPath(dotPath)...)
+	section := snap.Section(cachedSplitDotPath(dotPath)...)
 	if section.Empty() {
 		return false
 	}
@@ -862,7 +724,16 @@ func templateKey(name, version string) string {
 }
 
 func pathExists(snap config.Snapshot, dotPath string) bool {
-	return !snap.Section(splitDotPath(dotPath)...).Empty()
+	return !snap.Section(cachedSplitDotPath(dotPath)...).Empty()
+}
+
+func cachedSplitDotPath(path string) []string {
+	if cached, ok := splitPathCache.Load(path); ok {
+		return cached.([]string)
+	}
+	parts := splitDotPath(path)
+	actual, _ := splitPathCache.LoadOrStore(path, parts)
+	return actual.([]string)
 }
 
 func splitDotPath(path string) []string {
@@ -883,4 +754,49 @@ func normalizedHandlerType(typeName string) string {
 		return "text"
 	}
 	return typeName
+}
+
+type explicitChainSelection struct {
+	chain    Chain
+	source   string
+	selected bool
+	err      error
+}
+
+// Activation and final selection share the same precedence and template expansion.
+func (p *planner) explicitChain(path string) explicitChainSelection {
+	if selection, ok := p.explicitChains[path]; ok {
+		return selection
+	}
+	if p.explicitChains == nil {
+		p.explicitChains = make(map[string]explicitChainSelection)
+	}
+	var selection explicitChainSelection
+	template, forced := p.codeOverrides.ForcedTemplates[path]
+	source := "code_override"
+	if !forced {
+		template, forced = p.configOverrides.ForcedTemplates[path]
+		source = "config_override"
+	}
+	if !forced {
+		source = "explicit_config"
+		template, forced, selection.err = explicitTemplateValue(p.input.Snapshot, path)
+	}
+	if selection.err == nil && forced {
+		expanded, err := p.lookupTemplate(path, template)
+		selection = explicitChainSelection{
+			chain: Chain{
+				Template: expanded.Name, Version: expanded.Version,
+				Items: append([]string(nil), expanded.Items...),
+			},
+			source: source, selected: true, err: err,
+		}
+	} else if selection.err == nil {
+		items, ok := explicitChainValue(p.input.Resolved, p.input.Snapshot, path)
+		selection = explicitChainSelection{
+			chain: Chain{Items: items}, source: source, selected: ok,
+		}
+	}
+	p.explicitChains[path] = selection
+	return selection
 }

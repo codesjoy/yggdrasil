@@ -188,6 +188,14 @@ func configChanged(mod Module, oldSnap, newSnap config.Snapshot) bool {
 ```
 
 Only modules whose config path changed enter the reload set, unless `reloadAll` is requested.
+The Hub reuses the comparison for modules sharing a `ConfigPath` within one reload.
+
+Each App reload captures one candidate snapshot for settings compilation, planning,
+and Hub reconciliation. Change detection compares the complete input tree using
+its actual keys, including snake_case fields, case-sensitive service names,
+business input paths, and third-party module paths. `Section` and watch delivery
+share immutable nodes internally; `Value`, `Map`, `Lookup`, and `Decode` continue
+to isolate caller-owned mutable values.
 
 ## 7. Staged Reload
 
@@ -268,6 +276,18 @@ The system should mark restart-required when:
 - service bindings change and require rebuilding the business graph;
 - staged reload enters degraded state;
 - the first reload implementation would need to re-run `Compose`.
+
+Resolved settings and plan changes are classified before Hub prepare/commit,
+even without a BusinessBundle. Rejection updates the desired plan and restart
+diagnostics while leaving the stable plan, active runtime, and resources intact.
+The Manager continues to represent the user's desired configuration.
+
+Ordinary logging reloads reuse unchanged tracer/meter providers and stats handlers.
+Exporter updates require a provider module with staged reload support; changes to
+the built-in telemetry selection or configuration currently require a restart.
+Candidate resources are closed on failed preparation or rollback. Successful
+finalization closes only replaced resources; Stop retains shutdown ownership of
+reused providers.
 
 Restart-required is sticky until the process restarts. Diagnostics expose the
 latest desired plan as `spec` with `current_spec_hash`, and expose the applied

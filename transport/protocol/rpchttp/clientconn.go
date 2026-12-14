@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/codesjoy/pkg/basic/xerror"
@@ -104,13 +105,13 @@ func ClientProviderWithSettings(
 			cc := &clientConn{
 				ctx:           ccCtx,
 				cancel:        cancel,
-				state:         remote.Ready,
 				endpoint:      endpoint,
 				serviceName:   serviceName,
 				cfg:           cfg,
 				hc:            &http.Client{Timeout: cfg.Timeout, Transport: httpTransport},
 				codec:         codec,
 				statsHandler:  statsHandler,
+				emitStats:     !stats.IsNoOpHandler(statsHandler),
 				defaultScheme: defaultScheme,
 				onStateChange: func(state remote.ClientState) {
 					if onStateChange != nil {
@@ -118,6 +119,7 @@ func ClientProviderWithSettings(
 					}
 				},
 			}
+			cc.state.Store(int32(remote.Ready))
 			if cc.onStateChange != nil {
 				cc.onStateChange(remote.ClientState{Endpoint: endpoint, State: remote.Ready})
 			}
@@ -134,7 +136,7 @@ type clientConn struct {
 	// HTTP is connectionless from the client's perspective. READY here means
 	// the client object is open and can issue requests, not that the endpoint
 	// has been health-checked.
-	state         remote.State
+	state         atomic.Int32
 	endpoint      resolver.Endpoint
 	serviceName   string
 	defaultScheme string
@@ -144,6 +146,7 @@ type clientConn struct {
 	codec marshalerSet
 
 	statsHandler  stats.Handler
+	emitStats     bool
 	onStateChange remote.OnStateChange
 }
 
@@ -163,8 +166,11 @@ func (cc *clientConn) NewStream(
 		method = "/" + method
 	}
 
-	tagInfo := &stats.RPCTagInfoBase{FullMethod: method}
-	taggedCtx := cc.statsHandler.TagRPC(ctx, tagInfo)
+	taggedCtx := ctx
+	if cc.emitStats {
+		tagInfo := &stats.RPCTagInfoBase{FullMethod: method}
+		taggedCtx = cc.statsHandler.TagRPC(taggedCtx, tagInfo)
+	}
 	taggedCtx = metadata.WithStreamContext(taggedCtx)
 
 	cs := &httpClientStream{
@@ -175,6 +181,7 @@ func (cc *clientConn) NewStream(
 		httpClient:         cc.hc,
 		beginTime:          time.Now(),
 		statsHandler:       cc.statsHandler,
+		emitStats:          cc.emitStats,
 		configuredInbound:  cc.codec.inbound,
 		configuredOutbound: cc.codec.outbound,
 	}
@@ -183,13 +190,16 @@ func (cc *clientConn) NewStream(
 
 func (cc *clientConn) Close() error {
 	cc.mu.Lock()
-	if cc.state == remote.Shutdown {
+	if cc.State() == remote.Shutdown {
 		cc.mu.Unlock()
 		return nil
 	}
-	cc.state = remote.Shutdown
+	cc.state.Store(int32(remote.Shutdown))
 	cc.mu.Unlock()
 	cc.cancel()
+	if cc.hc != nil {
+		cc.hc.CloseIdleConnections()
+	}
 	return nil
 }
 
@@ -198,15 +208,13 @@ func (cc *clientConn) Protocol() string {
 }
 
 func (cc *clientConn) State() remote.State {
-	cc.mu.RLock()
-	defer cc.mu.RUnlock()
-	return cc.state
+	return remote.State(cc.state.Load())
 }
 
 func (cc *clientConn) Connect() {
 	cc.mu.Lock()
-	if cc.state != remote.Shutdown {
-		cc.state = remote.Ready
+	if cc.State() != remote.Shutdown {
+		cc.state.Store(int32(remote.Ready))
 		if cc.onStateChange != nil {
 			cc.onStateChange(remote.ClientState{Endpoint: cc.endpoint, State: remote.Ready})
 		}

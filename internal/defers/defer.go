@@ -44,10 +44,12 @@ func (d *Defer) Register(fns ...func(context.Context) error) {
 // Done executes the registered functions.
 func (d *Defer) Done(ctx context.Context) error {
 	d.Lock()
-	defer d.Unlock()
+	fns := d.fns
+	d.fns = nil
+	d.Unlock()
 	var multiErr error
-	for i := len(d.fns) - 1; i >= 0; i-- {
-		if err := d.fns[i](ctx); err != nil {
+	for i := len(fns) - 1; i >= 0; i-- {
+		if err := fns[i](ctx); err != nil {
 			multiErr = errors.Join(multiErr, err)
 		}
 	}

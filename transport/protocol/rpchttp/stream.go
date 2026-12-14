@@ -72,6 +72,7 @@ type httpClientStream struct {
 	respErr         error
 	headersReady    chan struct{}
 	statsHandler    stats.Handler
+	emitStats       bool
 
 	configuredInbound  marshaler.Marshaler
 	configuredOutbound marshaler.Marshaler
@@ -181,6 +182,7 @@ func (cs *httpClientStream) RecvMsg(m interface{}) error {
 	ctx := cs.ctx
 	beginTime := cs.beginTime
 	statsHandler := cs.statsHandler
+	emitStats := cs.emitStats
 	cs.mu.Unlock()
 
 	if statsHandler == nil {
@@ -189,7 +191,7 @@ func (cs *httpClientStream) RecvMsg(m interface{}) error {
 	if beginTime.IsZero() {
 		beginTime = time.Now()
 	}
-	return cs.decodeResponse(m, respMarshaler, body, ctx, beginTime, statsHandler)
+	return cs.decodeResponse(m, respMarshaler, body, ctx, beginTime, statsHandler, emitStats)
 }
 
 func (cs *httpClientStream) decodeResponse(
@@ -199,22 +201,27 @@ func (cs *httpClientStream) decodeResponse(
 	ctx context.Context,
 	beginTime time.Time,
 	statsHandler stats.Handler,
+	emitStats bool,
 ) error {
-	statsHandler.HandleRPC(ctx, &stats.RPCInPayloadBase{
-		Client:        true,
-		Payload:       nil,
-		Data:          body,
-		TransportSize: len(body),
-		RecvTime:      time.Now(),
-		Protocol:      Protocol,
-	})
+	if emitStats {
+		statsHandler.HandleRPC(ctx, &stats.RPCInPayloadBase{
+			Client:        true,
+			Payload:       nil,
+			Data:          body,
+			TransportSize: len(body),
+			RecvTime:      time.Now(),
+			Protocol:      Protocol,
+		})
+	}
 
 	if err := responseMarshaler.Unmarshal(body, target); err != nil {
 		cs.mu.Lock()
 		cs.respErr = err
 		cs.respRecv = true
 		cs.mu.Unlock()
-		handleClientReceiveEnd(ctx, statsHandler, beginTime, err)
+		if emitStats {
+			handleClientReceiveEnd(ctx, statsHandler, beginTime, err)
+		}
 		return err
 	}
 
@@ -222,7 +229,9 @@ func (cs *httpClientStream) decodeResponse(
 	cs.respErr = nil
 	cs.respRecv = true
 	cs.mu.Unlock()
-	handleClientReceiveEnd(ctx, statsHandler, beginTime, nil)
+	if emitStats {
+		handleClientReceiveEnd(ctx, statsHandler, beginTime, nil)
+	}
 	return nil
 }
 
@@ -284,13 +293,15 @@ func (cs *httpClientStream) ensureResponse() error {
 }
 
 func (cs *httpClientStream) executeResponse(execution responseExecution) {
-	execution.statsHandler.HandleRPC(execution.ctx, &stats.RPCBeginBase{
-		Client:       true,
-		BeginTime:    execution.beginTime,
-		ClientStream: false,
-		ServerStream: false,
-		Protocol:     Protocol,
-	})
+	if execution.emitStats {
+		execution.statsHandler.HandleRPC(execution.ctx, &stats.RPCBeginBase{
+			Client:       true,
+			BeginTime:    execution.beginTime,
+			ClientStream: false,
+			ServerStream: false,
+			Protocol:     Protocol,
+		})
+	}
 
 	request, err := execution.newRequest()
 	if err != nil {
@@ -319,6 +330,7 @@ type responseExecution struct {
 	reqBytes      []byte
 	outMD         metadata.MD
 	statsHandler  stats.Handler
+	emitStats     bool
 	headersReady  chan struct{}
 }
 
@@ -336,6 +348,7 @@ func (cs *httpClientStream) responseExecutionLocked() responseExecution {
 	ch := cs.headersReady
 	beginTime := cs.beginTime
 	statsHandler := cs.statsHandler
+	emitStats := cs.emitStats
 	outMD, _ := metadata.FromOutContext(ctx)
 	reqPayload := cs.reqPayload
 	defaultScheme := cs.defaultScheme
@@ -359,6 +372,7 @@ func (cs *httpClientStream) responseExecutionLocked() responseExecution {
 		reqBytes:      reqBytes,
 		outMD:         outMD,
 		statsHandler:  statsHandler,
+		emitStats:     emitStats,
 		headersReady:  ch,
 	}
 }
@@ -394,21 +408,23 @@ func (execution responseExecution) newRequest() (*http.Request, error) {
 		}
 	}
 
-	execution.statsHandler.HandleRPC(execution.ctx, &stats.OutHeaderBase{
-		Client:         true,
-		Header:         execution.outMD,
-		FullMethod:     execution.method,
-		RemoteEndpoint: execution.endpointAddr,
-		Protocol:       Protocol,
-	})
-	execution.statsHandler.HandleRPC(execution.ctx, &stats.RPCOutPayloadBase{
-		Client:        true,
-		Payload:       execution.reqPayload,
-		Data:          execution.reqBytes,
-		TransportSize: len(execution.reqBytes),
-		SendTime:      time.Now(),
-		Protocol:      Protocol,
-	})
+	if execution.emitStats {
+		execution.statsHandler.HandleRPC(execution.ctx, &stats.OutHeaderBase{
+			Client:         true,
+			Header:         execution.outMD,
+			FullMethod:     execution.method,
+			RemoteEndpoint: execution.endpointAddr,
+			Protocol:       Protocol,
+		})
+		execution.statsHandler.HandleRPC(execution.ctx, &stats.RPCOutPayloadBase{
+			Client:        true,
+			Payload:       execution.reqPayload,
+			Data:          execution.reqBytes,
+			TransportSize: len(execution.reqBytes),
+			SendTime:      time.Now(),
+			Protocol:      Protocol,
+		})
+	}
 	return req, nil
 }
 
@@ -425,13 +441,15 @@ func (cs *httpClientStream) readResponse(
 	trailerMD := transportmeta.ExtractMetadata(resp.Trailer, MetadataTrailerPrefix)
 	if err = execution.statusError(resp.StatusCode, body); err != nil {
 		cs.finishResponse(headerMD, trailerMD, nil, err, execution.headersReady)
-		execution.statsHandler.HandleRPC(execution.ctx, &stats.RPCEndBase{
-			Client:    true,
-			BeginTime: execution.beginTime,
-			EndTime:   time.Now(),
-			Err:       err,
-			Protocol:  Protocol,
-		})
+		if execution.emitStats {
+			execution.statsHandler.HandleRPC(execution.ctx, &stats.RPCEndBase{
+				Client:    true,
+				BeginTime: execution.beginTime,
+				EndTime:   time.Now(),
+				Err:       err,
+				Protocol:  Protocol,
+			})
+		}
 		return
 	}
 	cs.finishResponse(headerMD, trailerMD, body, nil, execution.headersReady)
@@ -484,6 +502,7 @@ type httpServerStream struct {
 	localAddr          net.Addr
 	maxBodyBytes       int64
 	statsHandler       stats.Handler
+	emitStats          bool
 	beginTime          time.Time
 	remoteEndpoint     string
 	localEndpoint      string
@@ -540,33 +559,35 @@ func (ss *httpServerStream) Start(isClientStream, isServerStream bool) error {
 	}
 	ss.reqBody = body
 
-	ss.statsHandler.HandleRPC(ss.ctx, &stats.RPCBeginBase{
-		Client:       false,
-		BeginTime:    ss.beginTime,
-		ClientStream: false,
-		ServerStream: false,
-		Protocol:     Protocol,
-	})
-	ss.statsHandler.HandleRPC(ss.ctx, &stats.RPCServerInHeaderBase{
-		RPCInHeaderBase: stats.RPCInHeaderBase{
-			Header: transportmeta.ExtractMetadata(
-				ss.req.Header,
-				MetadataHeaderPrefix,
-			),
-			Protocol: Protocol,
-		},
-		FullMethod:     ss.method,
-		RemoteEndpoint: ss.remoteEndpoint,
-		LocalEndpoint:  ss.localEndpoint,
-	})
-	ss.statsHandler.HandleRPC(ss.ctx, &stats.RPCInPayloadBase{
-		Client:        false,
-		Payload:       nil,
-		Data:          body,
-		TransportSize: len(body),
-		RecvTime:      time.Now(),
-		Protocol:      Protocol,
-	})
+	if ss.emitStats {
+		ss.statsHandler.HandleRPC(ss.ctx, &stats.RPCBeginBase{
+			Client:       false,
+			BeginTime:    ss.beginTime,
+			ClientStream: false,
+			ServerStream: false,
+			Protocol:     Protocol,
+		})
+		ss.statsHandler.HandleRPC(ss.ctx, &stats.RPCServerInHeaderBase{
+			RPCInHeaderBase: stats.RPCInHeaderBase{
+				Header: transportmeta.ExtractMetadata(
+					ss.req.Header,
+					MetadataHeaderPrefix,
+				),
+				Protocol: Protocol,
+			},
+			FullMethod:     ss.method,
+			RemoteEndpoint: ss.remoteEndpoint,
+			LocalEndpoint:  ss.localEndpoint,
+		})
+		ss.statsHandler.HandleRPC(ss.ctx, &stats.RPCInPayloadBase{
+			Client:        false,
+			Payload:       nil,
+			Data:          body,
+			TransportSize: len(body),
+			RecvTime:      time.Now(),
+			Protocol:      Protocol,
+		})
+	}
 	return nil
 }
 
@@ -585,38 +606,45 @@ func (ss *httpServerStream) Finish(reply any, err error) {
 	w := ss.w
 	beginTime := ss.beginTime
 	statsHandler := ss.statsHandler
+	emitStats := ss.emitStats
 	ss.mu.Unlock()
 
 	transportmeta.WriteMetadata(w, inMD, transportmeta.PrefixMatcher(MetadataHeaderPrefix))
 
-	statsHandler.HandleRPC(ss.ctx, &stats.OutHeaderBase{
-		Client:        false,
-		Header:        inMD,
-		Protocol:      Protocol,
-		TransportSize: 0,
-	})
+	if emitStats {
+		statsHandler.HandleRPC(ss.ctx, &stats.OutHeaderBase{
+			Client:        false,
+			Header:        inMD,
+			Protocol:      Protocol,
+			TransportSize: 0,
+		})
+	}
 
 	forwardTrailers := prepareServerTrailers(w, req, trMD)
 	endErr := err
 	if err != nil {
-		if !writeServerError(ss.ctx, w, statsHandler, outbound, err) {
+		if !writeServerError(ss.ctx, w, statsHandler, emitStats, outbound, err) {
 			return
 		}
 	} else {
-		endErr = writeServerReply(ss.ctx, w, statsHandler, outbound, reply)
+		endErr = writeServerReply(ss.ctx, w, statsHandler, emitStats, outbound, reply)
 	}
 
 	if forwardTrailers {
 		transportmeta.WriteTrailers(w, trMD, transportmeta.PrefixMatcher(MetadataTrailerPrefix))
-		statsHandler.HandleRPC(ss.ctx, &stats.OutTrailerBase{Client: false, Trailer: trMD})
+		if emitStats {
+			statsHandler.HandleRPC(ss.ctx, &stats.OutTrailerBase{Client: false, Trailer: trMD})
+		}
 	}
-	statsHandler.HandleRPC(ss.ctx, &stats.RPCEndBase{
-		Client:    false,
-		BeginTime: beginTime,
-		EndTime:   time.Now(),
-		Err:       endErr,
-		Protocol:  Protocol,
-	})
+	if emitStats {
+		statsHandler.HandleRPC(ss.ctx, &stats.RPCEndBase{
+			Client:    false,
+			BeginTime: beginTime,
+			EndTime:   time.Now(),
+			Err:       endErr,
+			Protocol:  Protocol,
+		})
+	}
 }
 
 func prepareServerTrailers(w http.ResponseWriter, req *http.Request, trailer metadata.MD) bool {
@@ -636,6 +664,7 @@ func writeServerError(
 	ctx context.Context,
 	w http.ResponseWriter,
 	statsHandler stats.Handler,
+	emitStats bool,
 	outbound marshaler.Marshaler,
 	err error,
 ) bool {
@@ -653,7 +682,7 @@ func writeServerError(
 	}
 	w.WriteHeader(int(st.HTTPCode()))
 	_, _ = w.Write(body)
-	emitServerPayload(ctx, statsHandler, pb, body)
+	emitServerPayload(ctx, statsHandler, emitStats, pb, body)
 	return true
 }
 
@@ -661,6 +690,7 @@ func writeServerReply(
 	ctx context.Context,
 	w http.ResponseWriter,
 	statsHandler stats.Handler,
+	emitStats bool,
 	outbound marshaler.Marshaler,
 	reply any,
 ) error {
@@ -675,7 +705,7 @@ func writeServerReply(
 	if err == nil {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
-		emitServerPayload(ctx, statsHandler, reply, body)
+		emitServerPayload(ctx, statsHandler, emitStats, reply, body)
 		return nil
 	}
 
@@ -685,7 +715,7 @@ func writeServerReply(
 	w.WriteHeader(int(responseStatus.HTTPCode()))
 	if body, marshalErr := outbound.Marshal(errorStatus); marshalErr == nil {
 		_, _ = w.Write(body)
-		emitServerPayload(ctx, statsHandler, errorStatus, body)
+		emitServerPayload(ctx, statsHandler, emitStats, errorStatus, body)
 	}
 	return err
 }
@@ -693,9 +723,13 @@ func writeServerReply(
 func emitServerPayload(
 	ctx context.Context,
 	statsHandler stats.Handler,
+	emitStats bool,
 	payload any,
 	body []byte,
 ) {
+	if !emitStats {
+		return
+	}
 	statsHandler.HandleRPC(ctx, &stats.RPCOutPayloadBase{
 		Client:        false,
 		Payload:       payload,

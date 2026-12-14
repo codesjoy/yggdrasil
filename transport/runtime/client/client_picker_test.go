@@ -82,7 +82,7 @@ func TestPick_Success(t *testing.T) {
 	cli.updatePicker(picker)
 
 	ctx := context.Background()
-	info := &balancer.RPCInfo{
+	info := balancer.RPCInfo{
 		Ctx:    ctx,
 		Method: "/test/method",
 	}
@@ -104,7 +104,7 @@ func TestPick_NilPickerSnap(t *testing.T) {
 	// Don't initialize pickerSnap
 
 	ctx := context.Background()
-	info := &balancer.RPCInfo{
+	info := balancer.RPCInfo{
 		Ctx:    ctx,
 		Method: "/test/method",
 	}
@@ -123,7 +123,7 @@ func TestPick_ContextCanceled(t *testing.T) {
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	info := &balancer.RPCInfo{
+	info := balancer.RPCInfo{
 		Ctx:    ctx,
 		Method: "/test/method",
 	}
@@ -147,7 +147,7 @@ func TestPick_ContextDeadlineExceeded(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
 
-	info := &balancer.RPCInfo{
+	info := balancer.RPCInfo{
 		Ctx:    ctx,
 		Method: "/test/method",
 	}
@@ -175,7 +175,7 @@ func TestPick_NotReadyClient_Retry(t *testing.T) {
 	cli.updatePicker(picker1)
 
 	ctx := context.Background()
-	info := &balancer.RPCInfo{
+	info := balancer.RPCInfo{
 		Ctx:    ctx,
 		Method: "/test/method",
 	}
@@ -226,7 +226,7 @@ func TestPick_NoAvailableInstance_FailFast(t *testing.T) {
 	resultCh := make(chan balancer.PickResult)
 	errCh := make(chan error)
 	go func() {
-		result, err := cli.pick(true, &balancer.RPCInfo{
+		result, err := cli.pick(true, balancer.RPCInfo{
 			Ctx:    context.Background(),
 			Method: "/test/method",
 		})
@@ -267,7 +267,7 @@ func TestPick_NoAvailableInstance_WaitsForPicker(t *testing.T) {
 	cli.updatePicker(picker1)
 
 	ctx := context.Background()
-	info := &balancer.RPCInfo{
+	info := balancer.RPCInfo{
 		Ctx:    ctx,
 		Method: "/test/method",
 	}
@@ -315,7 +315,7 @@ func TestPick_ClientCloseUnblocksWaiter(t *testing.T) {
 	resultCh := make(chan balancer.PickResult)
 	errCh := make(chan error)
 	go func() {
-		result, err := cli.pick(false, &balancer.RPCInfo{
+		result, err := cli.pick(false, balancer.RPCInfo{
 			Ctx:    context.Background(),
 			Method: "/test/method",
 		})
@@ -353,7 +353,7 @@ func TestPick_PickerUpdatedDuringPick(t *testing.T) {
 	newPicker.AddResult(newMockPickResult(mockClient), nil)
 
 	ctx := context.Background()
-	info := &balancer.RPCInfo{
+	info := balancer.RPCInfo{
 		Ctx:    ctx,
 		Method: "/test/method",
 	}

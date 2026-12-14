@@ -343,7 +343,7 @@ func TestModuleHubEndpointIncludesBindings(t *testing.T) {
 	requireAsyncNoError(t, errCh, "governor serve goroutine did not exit")
 }
 
-func TestReloadUpdatesCapabilityBindingsAndMarksRestartRequired(t *testing.T) {
+func TestReloadPreservesCapabilityBindingsAndMarksRestartRequired(t *testing.T) {
 	app, manager := newInitializedAppWithConfig(t, "binding-reload", minimalV3Config("grpc"))
 	t.Cleanup(func() {
 		_ = app.Stop(context.Background())
@@ -372,8 +372,8 @@ func TestReloadUpdatesCapabilityBindingsAndMarksRestartRequired(t *testing.T) {
 
 	diag := app.hub.Diagnostics()
 	binding := findBindingDiag(t, diag, "transport.server.provider")
-	require.Equal(t, []string{"http"}, binding.Requested)
-	require.Equal(t, []string{"http"}, binding.Resolved)
+	require.Equal(t, []string{"grpc"}, binding.Requested)
+	require.Equal(t, []string{"grpc"}, binding.Resolved)
 }
 
 func TestReloadRestartRequiredRemainsStickyAndDoesNotAdvanceStablePlan(t *testing.T) {
@@ -599,4 +599,37 @@ func TestPhase6GovernorServeStopsCleanly(t *testing.T) {
 	require.NoError(t, app.opts.governor.Stop())
 
 	requireAsyncNoError(t, errCh, "governor serve goroutine did not exit")
+}
+
+func TestReloadRejectsBeforePreparingThirdPartyModuleWithoutBusinessBundle(t *testing.T) {
+	mod := &blockingReloadTestModule{
+		name: "third.party", entered: make(chan struct{}, 1), release: make(chan struct{}),
+	}
+	close(mod.release)
+	data := minimalV3Config("grpc")
+	data["test"] = map[string]any{"value": "before"}
+	a, manager := newInitializedAppWithConfig(t, "reject-before-prepare", data,
+		WithModules(mod), WithPlanOverrides(yassembly.EnableModule(mod.Name())))
+	t.Cleanup(func() { _ = a.Stop(context.Background()) })
+	a.mu.Lock()
+	a.state = lifecycleStateRunning
+	a.mu.Unlock()
+	require.False(t, a.explicitBundleInstalled)
+	stable := a.currentRuntimeSnapshot()
+	oldPlan := a.stablePlan()
+	next := minimalV3Config("http")
+	next["test"] = map[string]any{"value": "after"}
+	require.NoError(
+		t,
+		manager.LoadLayer("test", config.PriorityOverride, memory.NewSource("test", next)),
+	)
+	requireAssemblyErrorCode(t, a.Reload(context.Background()), yassembly.ErrReloadRequiresRestart)
+	require.Same(t, stable, a.currentRuntimeSnapshot())
+	require.Same(t, oldPlan, a.stablePlan())
+	select {
+	case <-mod.entered:
+		t.Fatal("restart rejection entered third-party PrepareReload")
+	default:
+	}
+	require.Equal(t, "after", manager.Snapshot().Section("test", "value").Value())
 }

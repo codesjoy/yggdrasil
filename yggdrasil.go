@@ -102,6 +102,7 @@ type options struct {
 	shutdownSignals         []os.Signal
 	configSources           []configLayerSource
 	configBuilders          map[string]configchain.ContextBuilder
+	configBuilderOrder      []string
 	modules                 []module.Module
 	planOverrides           []yassembly.Override
 	capabilityRegistrations []yapp.CapabilityRegistration
@@ -145,6 +146,9 @@ func WithConfigSourceBuilder(kind string, builder configchain.ContextBuilder) Op
 		}
 		if opts.configBuilders == nil {
 			opts.configBuilders = map[string]configchain.ContextBuilder{}
+		}
+		if _, exists := opts.configBuilders[kind]; !exists {
+			opts.configBuilderOrder = append(opts.configBuilderOrder, kind)
 		}
 		opts.configBuilders[kind] = builder
 		return nil
@@ -376,7 +380,8 @@ func (rootOpts options) appOptions() []yapp.Option {
 	for _, item := range rootOpts.configSources {
 		appOpts = append(appOpts, yapp.WithConfigSource(item.name, item.priority, item.source))
 	}
-	for kind, builder := range rootOpts.configBuilders {
+	for _, kind := range rootOpts.configBuilderOrder {
+		builder := rootOpts.configBuilders[kind]
 		appOpts = append(appOpts, yapp.WithConfigSourceBuilder(kind, builder))
 	}
 	if len(rootOpts.modules) > 0 {

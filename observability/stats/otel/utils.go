@@ -27,32 +27,43 @@ import (
 )
 
 func parseFullMethod(fullMethod string) (string, []attribute.KeyValue) {
+	var attrs [2]attribute.KeyValue
+	name, count := parseFullMethodInto(fullMethod, attrs[:])
+	if count == 0 {
+		return name, nil
+	}
+	return name, attrs[:count]
+}
+
+func parseFullMethodInto(fullMethod string, attrs []attribute.KeyValue) (string, int) {
 	if !strings.HasPrefix(fullMethod, "/") {
 		// Invalid format, does not follow `/package.service/method`.
-		return fullMethod, nil
+		return fullMethod, 0
 	}
 	name := fullMethod[1:]
 	pos := strings.LastIndex(name, "/")
 	if pos < 0 {
 		// Invalid format, does not follow `/package.service/method`.
-		return name, nil
+		return name, 0
 	}
 	service, method := name[:pos], name[pos+1:]
 
-	var attrs []attribute.KeyValue
+	count := 0
 	if service != "" {
-		attrs = append(attrs, semconv.RPCService(service))
+		attrs[count] = semconv.RPCService(service)
+		count++
 	}
 	if method != "" {
-		attrs = append(attrs, semconv.RPCMethod(method))
+		attrs[count] = semconv.RPCMethod(method)
+		count++
 	}
-	return name, attrs
+	return name, count
 }
 
 func inject(ctx context.Context, propagators propagation.TextMapPropagator) context.Context {
-	md, _ := metadata.FromOutContext(ctx)
+	md := make(metadata.MD)
 	propagators.Inject(ctx, xtrace.NewMetadataReaderWriter(&md))
-	return metadata.WithOutContext(ctx, md)
+	return metadata.OverrideOutContext(ctx, md)
 }
 
 func extract(ctx context.Context, propagators propagation.TextMapPropagator) context.Context {

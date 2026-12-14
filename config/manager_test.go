@@ -17,6 +17,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -313,6 +314,7 @@ func TestManagerLoadLayerReplaceClosesPreviousSourceAndSkipsNotifyOnUnchanged(t 
 	require.NoError(t, manager.LoadLayer("shared", PriorityFile, second))
 	require.Equal(t, int32(1), atomic.LoadInt32(&first.closeCount))
 	require.Equal(t, before, atomic.LoadInt32(&notified))
+	previousSnapshot := manager.Snapshot()
 
 	third := &testSource{
 		name: "shared",
@@ -323,6 +325,62 @@ func TestManagerLoadLayerReplaceClosesPreviousSourceAndSkipsNotifyOnUnchanged(t 
 	}
 	require.NoError(t, manager.LoadLayer("shared", PriorityFile, third))
 	waitFor(t, func() bool { return atomic.LoadInt32(&notified) > before })
+	require.Equal(t, 8080, Lookup(previousSnapshot.Value(), "app", "port"))
+	require.Equal(t, 8081, Lookup(manager.Snapshot().Value(), "app", "port"))
+}
+
+func TestManagerMergeLayersDoesNotMutateSharedSubtrees(t *testing.T) {
+	manager := NewManager()
+	defer func() { require.NoError(t, manager.Close()) }()
+
+	low := &testSource{
+		name: "low",
+		kind: "test",
+		data: source.NewMapData(map[string]any{
+			"app": map[string]any{
+				"left":   1,
+				"nested": map[string]any{"left": "low"},
+			},
+		}),
+	}
+	require.NoError(t, manager.LoadLayer("low", PriorityFile, low))
+	require.NoError(t, manager.LoadLayer("high", PriorityFile, &testSource{
+		name: "high",
+		kind: "test",
+		data: source.NewMapData(map[string]any{
+			"app": map[string]any{
+				"right":  2,
+				"nested": map[string]any{"right": "high"},
+			},
+		}),
+	}))
+
+	lowLayer := manager.layers["low"]
+	require.Equal(t, map[string]any{
+		"left":   1,
+		"nested": map[string]any{"left": "low"},
+	}, lowLayer.data["app"])
+	require.Equal(t, map[string]any{
+		"left":  1,
+		"right": 2,
+		"nested": map[string]any{
+			"left":  "low",
+			"right": "high",
+		},
+	}, manager.Snapshot().Value().(map[string]any)["app"])
+
+	old := manager.Snapshot()
+	require.NoError(t, manager.LoadLayer("high", PriorityFile, &testSource{
+		name: "high",
+		kind: "test",
+		data: source.NewMapData(map[string]any{
+			"app": map[string]any{
+				"nested": map[string]any{"right": "changed"},
+			},
+		}),
+	}))
+	require.Equal(t, "high", Lookup(old.Value(), "app", "nested", "right"))
+	require.Equal(t, "changed", Lookup(manager.Snapshot().Value(), "app", "nested", "right"))
 }
 
 func TestManagerWatchLayerUpdatesAndIgnoresInvalidPayload(t *testing.T) {
@@ -541,4 +599,52 @@ func TestManagerCloseIsIdempotentAndJoinsErrors(t *testing.T) {
 	called := false
 	manager.watch([]string{"a"}, func(_ Snapshot) { called = true })
 	require.False(t, called)
+}
+
+var benchmarkManagerSnapshotSink Snapshot
+
+func BenchmarkManagerPublishLayeredConfig(b *testing.B) {
+	manager := NewManager()
+	for layerIndex := range 5 {
+		name := "layer-" + strconv.Itoa(layerIndex)
+		manager.layers[name] = layer{
+			name:     name,
+			priority: PriorityFile,
+			order:    uint64(layerIndex + 1),
+			data:     benchmarkLayerData(layerIndex),
+		}
+		manager.order = append(manager.order, name)
+	}
+
+	highA := manager.layers["layer-4"].data
+	highB := benchmarkLayerData(99)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for index := range b.N {
+		manager.mu.Lock()
+		high := manager.layers["layer-4"]
+		if index%2 == 0 {
+			high.data = highB
+		} else {
+			high.data = highA
+		}
+		manager.layers["layer-4"] = high
+		manager.layersDirty = true
+		manager.publishSnapshotLocked()
+		benchmarkManagerSnapshotSink = manager.snapshot.Load().(Snapshot)
+		manager.mu.Unlock()
+	}
+}
+
+func benchmarkLayerData(layerIndex int) map[string]any {
+	data := make(map[string]any, 100)
+	for itemIndex := range 100 {
+		key := "service-" + strconv.Itoa(itemIndex)
+		data[key] = map[string]any{
+			"enabled": true,
+			"weights": []any{1, 2, 3},
+			"labels":  map[string]any{"layer": layerIndex, "owner": "benchmark"},
+		}
+	}
+	return data
 }

@@ -17,6 +17,7 @@ package rest
 import (
 	"context"
 	"net/url"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -354,7 +355,7 @@ func TestParseMessage_FieldMask(t *testing.T) {
 			value, err := parseMessage(
 				descriptor,
 				tt.value,
-				queryParameterMarshaler(context.Background()),
+				&lazyQueryMarshaler{ctx: context.Background()},
 			)
 			require.NoError(t, err)
 			mask := value.Message().Interface().(*fieldmaskpb.FieldMask)
@@ -370,7 +371,7 @@ func TestParseMessage_FieldMaskRejectsInvalidPaths(t *testing.T) {
 			_, err := parseMessage(
 				descriptor,
 				value,
-				queryParameterMarshaler(context.Background()),
+				&lazyQueryMarshaler{ctx: context.Background()},
 			)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "invalid path")
@@ -381,7 +382,7 @@ func TestParseMessage_FieldMaskRejectsInvalidPaths(t *testing.T) {
 		_, err := parseMessage(
 			descriptor,
 			"*,displayName",
-			queryParameterMarshaler(context.Background()),
+			&lazyQueryMarshaler{ctx: context.Background()},
 		)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "wildcard must be used alone")
@@ -595,6 +596,43 @@ func newQueryFilterRequest(t testing.TB) *dynamicpb.Message {
 	return dynamicpb.NewMessage(file.Messages().ByName("UpdateRequest"))
 }
 
+func TestNormalizedQueryFieldPathAliasesAndCacheBound(t *testing.T) {
+	message := newQueryFilterRequest(t)
+	descriptor := message.Descriptor()
+
+	queryPathCache.entries.Clear()
+	queryPathCache.size.Store(0)
+
+	require.Equal(
+		t,
+		[]string{"resource", "display_name"},
+		normalizedQueryFieldPath(descriptor, "resource.displayName"),
+	)
+	key := queryPathCacheKeyFor(descriptor, "resource.displayName")
+	cached, ok := queryPathCache.entries.Load(key)
+	require.True(t, ok)
+	require.Equal(t, []string{"resource", "display_name"}, cached.(resolvedQueryFieldPath).names)
+
+	require.Equal(
+		t,
+		[]string{"unknown", "path"},
+		normalizedQueryFieldPath(descriptor, "unknown.path"),
+	)
+	unknownKey := queryPathCacheKeyFor(descriptor, "unknown.path")
+	_, cachedUnknown := queryPathCache.entries.Load(unknownKey)
+	require.False(t, cachedUnknown)
+
+	for index := range queryPathCacheLimit {
+		queryPathCache.entries.Store(queryPathCacheKey{
+			path: strconv.Itoa(index),
+		}, resolvedQueryFieldPath{})
+	}
+	queryPathCache.size.Store(queryPathCacheLimit)
+
+	normalizedQueryFieldPath(descriptor, "pageSize")
+	require.Equal(t, int64(queryPathCacheLimit), queryPathCache.size.Load())
+}
+
 func BenchmarkParseMessage_FieldMask(b *testing.B) {
 	descriptor := (&fieldmaskpb.FieldMask{}).ProtoReflect().Descriptor()
 	decoder := queryParameterMarshaler(context.Background())
@@ -605,7 +643,11 @@ func BenchmarkParseMessage_FieldMask(b *testing.B) {
 		b.Run(value, func(b *testing.B) {
 			b.ReportAllocs()
 			for range b.N {
-				if _, err := parseMessage(descriptor, value, decoder); err != nil {
+				if _, err := parseMessage(
+					descriptor,
+					value,
+					&lazyQueryMarshaler{marshaler: decoder},
+				); err != nil {
 					b.Fatal(err)
 				}
 			}

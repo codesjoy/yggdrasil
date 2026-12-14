@@ -67,16 +67,16 @@ type Runtime interface {
 type clientStream struct {
 	desc *stream.Desc
 	stream.ClientStream
-	report   func(err error)
-	reported atomic.Bool
+	pickResult balancer.PickResult
+	reported   atomic.Bool
 }
 
 func (c *clientStream) reportResult(err error) {
-	if c.report == nil {
+	if c.pickResult == nil {
 		return
 	}
 	if c.reported.CompareAndSwap(false, true) {
-		c.report(err)
+		c.pickResult.Report(err)
 	}
 }
 
@@ -91,10 +91,10 @@ func (c *clientStream) SendMsg(m interface{}) error {
 func (c *clientStream) RecvMsg(m interface{}) error {
 	err := c.ClientStream.RecvMsg(m)
 	if !c.desc.ServerStreams {
-		if header, _ := c.Header(); header != nil {
+		if header, _ := c.Header(); len(header) > 0 {
 			_ = metadata.SetHeader(c.Context(), header)
 		}
-		if trailer := c.Trailer(); trailer != nil {
+		if trailer := c.Trailer(); len(trailer) > 0 {
 			_ = metadata.SetTrailer(c.Context(), trailer)
 		}
 	}

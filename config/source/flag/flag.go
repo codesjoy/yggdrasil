@@ -20,7 +20,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/codesjoy/pkg/utils/xmap"
+	"github.com/codesjoy/yggdrasil/v3/internal/configtree"
 
 	"github.com/codesjoy/yggdrasil/v3/config/source"
 )
@@ -43,22 +43,11 @@ func (fs *flag) Read() (source.Data, error) {
 		}
 		n := strings.ToLower(f.Name)
 		keys := strings.FieldsFunc(n, split)
-		reverse(keys)
-
-		tmp := make(map[string]any)
-		for i, k := range keys {
-			if i == 0 {
-				if v, ok := f.Value.(flag2.Getter); ok {
-					tmp[k] = v.Get()
-				} else {
-					tmp[k] = f.Value
-				}
-				continue
-			}
-
-			tmp = map[string]any{k: tmp}
+		var value any = f.Value
+		if getter, ok := f.Value.(flag2.Getter); ok {
+			value = getter.Get()
 		}
-		xmap.MergeStringMap(result, tmp)
+		configtree.MergePath(result, keys, value)
 	}
 	fs.fs.VisitAll(visitFn)
 	return source.NewMapData(result), nil
@@ -120,13 +109,6 @@ type boolFlag interface {
 
 func split(r rune) bool {
 	return r == '-' || r == '_' || r == '.'
-}
-
-func reverse(ss []string) {
-	for i := len(ss)/2 - 1; i >= 0; i-- {
-		opp := len(ss) - 1 - i
-		ss[i], ss[opp] = ss[opp], ss[i]
-	}
 }
 
 func (fs *flag) Name() string {

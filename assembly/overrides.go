@@ -116,7 +116,7 @@ func overridesFromConfig(raw settings.Overrides) overrideSet {
 	}
 	for path, value := range raw.ForceTemplates {
 		template, version := parseTemplateReference(value)
-		if path != "" && template != "" && version != "" {
+		if path != "" && value != "" {
 			out.ForcedTemplates[path] = templateSelection{Name: template, Version: version}
 		}
 	}

@@ -52,7 +52,7 @@ func (c *client) newStream(
 	if err := c.waitForResolved(ctx); err != nil {
 		return nil, err
 	}
-	pickInfo := &balancer.RPCInfo{
+	pickInfo := balancer.RPCInfo{
 		Ctx:    ctx,
 		Method: method,
 	}
@@ -68,7 +68,7 @@ func (c *client) newStream(
 			return &clientStream{
 				desc:         desc,
 				ClientStream: st,
-				report:       r.Report,
+				pickResult:   r,
 			}, nil
 		}
 		r.Report(err)

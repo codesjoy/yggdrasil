@@ -15,21 +15,29 @@
 package otel
 
 import (
+	"sync"
+
 	"go.opentelemetry.io/otel/metric"
 )
 
 // MeterProviderBuilder is a function that returns a MeterProvider.
 type MeterProviderBuilder func(name string) metric.MeterProvider
 
+var meterBuildersMu sync.RWMutex
+
 var meterBuilders = make(map[string]MeterProviderBuilder)
 
 // RegisterMeterProviderBuilder registers a MeterProviderBuilder.
 func RegisterMeterProviderBuilder(name string, constructor MeterProviderBuilder) {
+	meterBuildersMu.Lock()
+	defer meterBuildersMu.Unlock()
 	meterBuilders[name] = constructor
 }
 
 // ConfigureMeterProviderBuilders replaces all meter provider builders in one shot.
 func ConfigureMeterProviderBuilders(builders map[string]MeterProviderBuilder) {
+	meterBuildersMu.Lock()
+	defer meterBuildersMu.Unlock()
 	meterBuilders = make(map[string]MeterProviderBuilder, len(builders))
 	for name, constructor := range builders {
 		meterBuilders[name] = constructor
@@ -38,6 +46,8 @@ func ConfigureMeterProviderBuilders(builders map[string]MeterProviderBuilder) {
 
 // GetMeterProviderBuilder returns a MeterProviderBuilder.
 func GetMeterProviderBuilder(name string) (MeterProviderBuilder, bool) {
+	meterBuildersMu.RLock()
+	defer meterBuildersMu.RUnlock()
 	constructor, ok := meterBuilders[name]
 	return constructor, ok
 }

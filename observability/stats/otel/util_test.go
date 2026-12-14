@@ -125,8 +125,12 @@ func TestInject(t *testing.T) {
 
 		// Verify metadata is set in out context
 		md, ok := metadata.FromOutContext(result)
-		assert.True(t, ok, "metadata should be in out context")
-		assert.NotNil(t, md)
+		assert.Equal(t, trace.SpanContextFromContext(ctx).IsValid(), ok)
+		if ok {
+			assert.NotNil(t, md)
+		} else {
+			assert.Nil(t, md)
+		}
 	})
 
 	t.Run("inject with existing metadata", func(t *testing.T) {
@@ -224,8 +228,12 @@ func TestInject_WithActiveSpan(t *testing.T) {
 	assert.NotNil(t, result)
 
 	md, ok := metadata.FromOutContext(result)
-	assert.True(t, ok, "metadata should be in out context")
-	assert.NotNil(t, md)
+	assert.Equal(t, trace.SpanContextFromContext(ctx).IsValid(), ok)
+	if ok {
+		assert.NotNil(t, md)
+	} else {
+		assert.Nil(t, md)
+	}
 
 	// Verify the span object is not nil (non-recording spans are still valid objects)
 	assert.NotNil(t, span)
@@ -254,4 +262,25 @@ func TestExtract_WithValidTraceContext(t *testing.T) {
 	extractedSpanCtx := trace.SpanContextFromContext(extracted)
 	originalSpanCtx := trace.SpanContextFromContext(ctx)
 	assert.Equal(t, originalSpanCtx.TraceID(), extractedSpanCtx.TraceID())
+}
+
+func TestInjectOverridesTraceWithoutDuplicatingBusinessMetadata(t *testing.T) {
+	original := metadata.Pairs("business", "value", "traceparent", "stale")
+	ctx := metadata.WithOutContext(context.Background(), original)
+	sc := trace.NewSpanContext(
+		trace.SpanContextConfig{
+			TraceID:    trace.TraceID{1},
+			SpanID:     trace.SpanID{2},
+			TraceFlags: trace.FlagsSampled,
+		},
+	)
+	ctx = trace.ContextWithSpanContext(ctx, sc)
+	for range 3 {
+		ctx = inject(ctx, propagation.TraceContext{})
+	}
+	md, _ := metadata.FromOutContext(ctx)
+	assert.Equal(t, []string{"value"}, md.Get("business"))
+	assert.Len(t, md.Get("traceparent"), 1)
+	assert.NotEqual(t, "stale", md.Get("traceparent")[0])
+	assert.Equal(t, []string{"stale"}, original.Get("traceparent"))
 }

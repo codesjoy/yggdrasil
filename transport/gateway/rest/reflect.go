@@ -24,6 +24,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -51,19 +53,53 @@ func PopulateQueryParametersContext(
 	values url.Values,
 	excludedFieldPaths ...string,
 ) error {
-	decoder := queryParameterMarshaler(ctx)
+	if len(values) == 0 {
+		return nil
+	}
+	decoder := lazyQueryMarshaler{ctx: ctx}
 	msgValue := msg.ProtoReflect()
 	excludedPaths := normalizeExcludedFieldPaths(msgValue, excludedFieldPaths)
 	for key, value := range values {
-		fieldPath := normalizeFieldPath(msgValue, strings.Split(key, "."))
-		if hasExcludedFieldPathPrefix(fieldPath, excludedPaths) {
+		if len(excludedPaths) == 0 && !strings.Contains(key, ".") {
+			if fd := fieldDescriptorByName(msgValue.Descriptor(), key); fd != nil {
+				if err := populateResolvedLeaf(msgValue, fd, value, &decoder); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		fieldPath := cachedQueryFieldPath(msgValue.Descriptor(), key)
+		if hasExcludedFieldPathPrefix(fieldPath.names, excludedPaths) {
 			continue
 		}
-		if err := populateFieldValues(msgValue, fieldPath, value, decoder); err != nil {
+		if fieldPath.complete {
+			if err := populateResolvedFieldValues(
+				msgValue,
+				fieldPath,
+				value,
+				&decoder,
+			); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := populateFieldValues(msgValue, fieldPath.names, value, &decoder); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func fieldDescriptorByName(
+	message protoreflect.MessageDescriptor,
+	name string,
+) protoreflect.FieldDescriptor {
+	fields := message.Fields()
+	fd := fields.ByName(protoreflect.Name(name))
+	if fd == nil {
+		fd = fields.ByJSONName(name)
+	}
+	return fd
 }
 
 // PopulateFieldFromPath sets a value in a nested Protobuf structure.
@@ -83,8 +119,21 @@ func PopulateFieldFromPathContext(
 		msg.ProtoReflect(),
 		fieldPath,
 		[]string{value},
-		queryParameterMarshaler(ctx),
+		&lazyQueryMarshaler{ctx: ctx},
 	)
+}
+
+// Only FieldMask decoding needs the configured marshaler.
+type lazyQueryMarshaler struct {
+	marshaler marshaler.Marshaler
+	ctx       context.Context
+}
+
+func (m *lazyQueryMarshaler) Unmarshal(data []byte, target any) error {
+	if m.marshaler == nil {
+		m.marshaler = queryParameterMarshaler(m.ctx)
+	}
+	return m.marshaler.Unmarshal(data, target)
 }
 
 func queryParameterMarshaler(ctx context.Context) marshaler.Marshaler {
@@ -102,37 +151,125 @@ func normalizeExcludedFieldPaths(
 	excludedFieldPaths []string,
 ) [][]string {
 	paths := make([][]string, 0, len(excludedFieldPaths))
-	for _, fieldPath := range excludedFieldPaths {
-		if fieldPath == "" {
+	for _, rawPath := range excludedFieldPaths {
+		if rawPath == "" {
 			continue
 		}
-		paths = append(paths, normalizeFieldPath(msgValue, strings.Split(fieldPath, ".")))
+		paths = append(paths, cachedQueryFieldPath(msgValue.Descriptor(), rawPath).names)
 	}
 	return paths
 }
 
-func normalizeFieldPath(msgValue protoreflect.Message, fieldPath []string) []string {
+const queryPathCacheLimit = 4096
+
+type queryPathCacheKey struct {
+	message protoreflect.MessageDescriptor
+	path    string
+}
+
+type resolvedQueryFieldPath struct {
+	names    []string
+	fields   []protoreflect.FieldDescriptor
+	complete bool
+}
+
+var queryPathCache struct {
+	entries sync.Map
+	size    atomic.Int64
+}
+
+func cachedQueryFieldPath(
+	message protoreflect.MessageDescriptor,
+	rawPath string,
+) resolvedQueryFieldPath {
+	key := queryPathCacheKeyFor(message, rawPath)
+	cached, ok := queryPathCache.entries.Load(key)
+	if ok {
+		return cached.(resolvedQueryFieldPath)
+	}
+
+	resolved := resolveQueryFieldPath(message, splitQueryPath(rawPath))
+	if !resolved.complete {
+		return resolved
+	}
+	for {
+		size := queryPathCache.size.Load()
+		if size >= queryPathCacheLimit {
+			return resolved
+		}
+		if queryPathCache.size.CompareAndSwap(size, size+1) {
+			break
+		}
+	}
+	if existing, loaded := queryPathCache.entries.LoadOrStore(key, resolved); loaded {
+		queryPathCache.size.Add(-1)
+		return existing.(resolvedQueryFieldPath)
+	}
+	return resolved
+}
+
+func queryPathCacheKeyFor(
+	message protoreflect.MessageDescriptor,
+	rawPath string,
+) queryPathCacheKey {
+	return queryPathCacheKey{message: message, path: rawPath}
+}
+
+func normalizedQueryFieldPath(
+	message protoreflect.MessageDescriptor,
+	rawPath string,
+) []string {
+	return cachedQueryFieldPath(message, rawPath).names
+}
+
+func splitQueryPath(path string) []string {
+	parts := make([]string, 0, strings.Count(path, ".")+1)
+	start := 0
+	for index := range len(path) {
+		if path[index] != '.' {
+			continue
+		}
+		parts = append(parts, path[start:index])
+		start = index + 1
+	}
+	return append(parts, path[start:])
+}
+
+func resolveQueryFieldPath(
+	message protoreflect.MessageDescriptor,
+	fieldPath []string,
+) resolvedQueryFieldPath {
 	normalized := make([]string, 0, len(fieldPath))
+	fieldsOut := make([]protoreflect.FieldDescriptor, 0, len(fieldPath))
 	for i, fieldName := range fieldPath {
-		fields := msgValue.Descriptor().Fields()
+		fields := message.Fields()
 		fd := fields.ByName(protoreflect.Name(fieldName))
 		if fd == nil {
 			fd = fields.ByJSONName(fieldName)
 		}
 		if fd == nil {
-			return append(normalized, fieldPath[i:]...)
+			return resolvedQueryFieldPath{
+				names: append(normalized, fieldPath[i:]...),
+			}
 		}
 
 		normalized = append(normalized, string(fd.Name()))
+		fieldsOut = append(fieldsOut, fd)
 		if i == len(fieldPath)-1 {
 			break
 		}
 		if fd.Message() == nil || fd.Cardinality() == protoreflect.Repeated {
-			return append(normalized, fieldPath[i+1:]...)
+			return resolvedQueryFieldPath{
+				names: append(normalized, fieldPath[i+1:]...),
+			}
 		}
-		msgValue = msgValue.Get(fd).Message()
+		message = fd.Message()
 	}
-	return normalized
+	return resolvedQueryFieldPath{
+		names:    normalized,
+		fields:   fieldsOut,
+		complete: true,
+	}
 }
 
 func hasExcludedFieldPathPrefix(fieldPath []string, excludedPaths [][]string) bool {
@@ -158,7 +295,7 @@ func populateFieldValues(
 	v protoreflect.Message,
 	fieldPath []string,
 	values []string,
-	decoder marshaler.Marshaler,
+	decoder *lazyQueryMarshaler,
 ) error {
 	if len(fieldPath) < 1 {
 		return errors.New("no field path")
@@ -194,6 +331,36 @@ func populateFieldValues(
 
 		v = v.Mutable(fd).Message()
 	}
+	return populateResolvedLeaf(v, fd, values, decoder)
+}
+
+func populateResolvedFieldValues(
+	v protoreflect.Message,
+	fieldPath resolvedQueryFieldPath,
+	values []string,
+	decoder *lazyQueryMarshaler,
+) error {
+	if len(values) < 1 {
+		return errors.New("no value provided")
+	}
+	for index, fd := range fieldPath.fields[:len(fieldPath.fields)-1] {
+		if fd.Message() == nil || fd.Cardinality() == protoreflect.Repeated {
+			return fmt.Errorf("invalid path: %q is not a message", fieldPath.names[index])
+		}
+		v = v.Mutable(fd).Message()
+	}
+	return populateResolvedLeaf(v, fieldPath.fields[len(fieldPath.fields)-1], values, decoder)
+}
+
+func populateResolvedLeaf(
+	v protoreflect.Message,
+	fd protoreflect.FieldDescriptor,
+	values []string,
+	decoder *lazyQueryMarshaler,
+) error {
+	if len(values) < 1 {
+		return errors.New("no value provided")
+	}
 	if of := fd.ContainingOneof(); of != nil {
 		if f := v.WhichOneof(of); f != nil {
 			return fmt.Errorf("field already set for oneof %q", of.FullName().Name())
@@ -219,7 +386,7 @@ func populateField(
 	fd protoreflect.FieldDescriptor,
 	v protoreflect.Message,
 	value string,
-	decoder marshaler.Marshaler,
+	decoder *lazyQueryMarshaler,
 ) error {
 	val, err := parseField(fd, value, decoder)
 	if err != nil {
@@ -233,7 +400,7 @@ func populateRepeatedField(
 	fd protoreflect.FieldDescriptor,
 	list protoreflect.List,
 	values []string,
-	decoder marshaler.Marshaler,
+	decoder *lazyQueryMarshaler,
 ) error {
 	for _, value := range values {
 		v, err := parseField(fd, value, decoder)
@@ -249,7 +416,7 @@ func populateMapField(
 	fd protoreflect.FieldDescriptor,
 	mp protoreflect.Map,
 	values []string,
-	decoder marshaler.Marshaler,
+	decoder *lazyQueryMarshaler,
 ) error {
 	if len(values) != 2 {
 		return fmt.Errorf(
@@ -273,7 +440,7 @@ func populateMapField(
 func parseField(
 	fd protoreflect.FieldDescriptor,
 	value string,
-	decoder marshaler.Marshaler,
+	decoder *lazyQueryMarshaler,
 ) (protoreflect.Value, error) {
 	switch fd.Kind() {
 	case protoreflect.BoolKind:
@@ -359,7 +526,7 @@ func parseField(
 func parseMessage(
 	md protoreflect.MessageDescriptor,
 	value string,
-	decoder marshaler.Marshaler,
+	decoder *lazyQueryMarshaler,
 ) (protoreflect.Value, error) {
 	var msg proto.Message
 	switch md.FullName() {

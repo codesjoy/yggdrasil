@@ -21,6 +21,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"reflect"
 
 	internallifecycle "github.com/codesjoy/yggdrasil/v3/app/internal/lifecycle"
 	internalruntime "github.com/codesjoy/yggdrasil/v3/app/internal/runtime"
@@ -84,15 +85,19 @@ func (a *App) clearReloadCandidate() {
 }
 
 func (a *App) currentRuntimeSnapshot() *Snapshot {
-	a.runtimeMu.RLock()
-	defer a.runtimeMu.RUnlock()
-	return a.runtimeSnapshot
+	return a.runtimePublished.Load()
 }
 
 func (a *App) setRuntimeSnapshot(snapshot *Snapshot) {
 	a.runtimeMu.Lock()
 	defer a.runtimeMu.Unlock()
+	a.publishRuntimeSnapshotLocked(snapshot)
+}
+
+// All publication happens after construction, including rollback.
+func (a *App) publishRuntimeSnapshotLocked(snapshot *Snapshot) {
 	a.runtimeSnapshot = snapshot
+	a.runtimePublished.Store(snapshot)
 }
 
 func (a *App) stageFoundationSnapshot(snapshot *Snapshot) {
@@ -168,9 +173,11 @@ type preparedRuntimeAdapters struct {
 	meterShutdown  func(context.Context) error
 	lease          *processDefaultsLease
 
-	activated  bool
-	finalized  bool
-	rolledBack bool
+	reuseTracer bool
+	reuseMeter  bool
+	activated   bool
+	finalized   bool
+	rolledBack  bool
 }
 
 func (a *App) applyRuntimeAdapters(snapshot *Snapshot) error {
@@ -192,8 +199,27 @@ func (a *App) prepareRuntimeAdapters(snapshot *Snapshot) (*preparedRuntimeAdapte
 		return nil, err
 	}
 	prepared := &preparedRuntimeAdapters{snapshot: snapshot}
+	current := a.currentRuntimeSnapshot()
+	if current != nil && current.TracerProvider != nil &&
+		current.Resolved.Telemetry.Tracer == snapshot.Resolved.Telemetry.Tracer {
+		snapshot.TracerProvider = current.TracerProvider
+		prepared.reuseTracer = true
+	}
+	if current != nil && current.MeterProvider != nil &&
+		current.Resolved.Telemetry.Meter == snapshot.Resolved.Telemetry.Meter {
+		snapshot.MeterProvider = current.MeterProvider
+		prepared.reuseMeter = true
+	}
 	configureSnapshotProviders(snapshot, prepared, a.identity.AppName)
-	bindSnapshotStats(snapshot)
+	if current != nil && prepared.reuseTracer && prepared.reuseMeter &&
+		reflect.DeepEqual(current.Resolved.Telemetry.Stats, snapshot.Resolved.Telemetry.Stats) {
+		snapshot.ServerStats = current.ServerStats
+		snapshot.ClientStats = current.ClientStats
+		snapshot.StatsHandlerBuilders = current.StatsHandlerBuilders
+		snapshot.TextMapPropagator = current.TextMapPropagator
+	} else {
+		bindSnapshotStats(snapshot)
+	}
 	if a.opts != nil && a.opts.processDefaults {
 		a.runtimeMu.RLock()
 		prepared.lease = a.processDefaultsLease
@@ -230,29 +256,35 @@ func configureSnapshotProviders(
 	prepared *preparedRuntimeAdapters,
 	instanceName string,
 ) {
-	if tp, ok := snapshot.BuildTracerProvider(instanceName); ok {
-		snapshot.TracerProvider = tp
-		prepared.tracerShutdown = runtimeShutdown(tp)
-	} else {
-		snapshot.TracerProvider = tracenoop.NewTracerProvider()
+	if !prepared.reuseTracer {
+		if tp, ok := snapshot.BuildTracerProvider(instanceName); ok {
+			snapshot.TracerProvider = tp
+			prepared.tracerShutdown = runtimeShutdown(tp)
+		} else {
+			snapshot.TracerProvider = tracenoop.NewTracerProvider()
+		}
 	}
-
-	if mp, ok := snapshot.BuildMeterProvider(instanceName); ok {
-		snapshot.MeterProvider = mp
-		prepared.meterShutdown = runtimeShutdown(mp)
-	} else {
-		snapshot.MeterProvider = metricnoop.NewMeterProvider()
+	if !prepared.reuseMeter {
+		if mp, ok := snapshot.BuildMeterProvider(instanceName); ok {
+			snapshot.MeterProvider = mp
+			prepared.meterShutdown = runtimeShutdown(mp)
+		} else {
+			snapshot.MeterProvider = metricnoop.NewMeterProvider()
+		}
 	}
 }
 
 func bindSnapshotStats(snapshot *Snapshot) {
-	statsBuilders := internalruntime.BindStatsHandlerBuildersWithRuntime(
-		snapshot.Resolved,
-		snapshot.StatsHandlerBuilders,
-		snapshot.TracerProvider,
-		snapshot.MeterProvider,
-		snapshot.TextMapPropagator,
-	)
+	statsBuilders := snapshot.StatsHandlerBuilders
+	if snapshot.builtinStats {
+		statsBuilders = internalruntime.BindStatsHandlerBuildersWithRuntime(
+			snapshot.Resolved,
+			snapshot.StatsHandlerBuilders,
+			snapshot.TracerProvider,
+			snapshot.MeterProvider,
+			snapshot.TextMapPropagator,
+		)
+	}
 	snapshot.StatsHandlerBuilders = statsBuilders
 	snapshot.ServerStats = stats.BuildHandlerChainWithBuilders(
 		snapshot.Resolved.Telemetry.Stats,
@@ -275,9 +307,13 @@ func (a *App) activateRuntimeAdapters(prepared *preparedRuntimeAdapters) error {
 		prepared.previousSnapshot = a.runtimeSnapshot
 		prepared.oldTracer = a.tracerShutdown
 		prepared.oldMeter = a.meterShutdown
-		a.runtimeSnapshot = prepared.snapshot
-		a.tracerShutdown = prepared.tracerShutdown
-		a.meterShutdown = prepared.meterShutdown
+		a.publishRuntimeSnapshotLocked(prepared.snapshot)
+		if !prepared.reuseTracer {
+			a.tracerShutdown = prepared.tracerShutdown
+		}
+		if !prepared.reuseMeter {
+			a.meterShutdown = prepared.meterShutdown
+		}
 		prepared.activated = true
 	}
 	a.runtimeMu.Unlock()
@@ -286,13 +322,13 @@ func (a *App) activateRuntimeAdapters(prepared *preparedRuntimeAdapters) error {
 }
 
 func (a *App) rollbackRuntimeAdapters(prepared *preparedRuntimeAdapters) error {
-	if prepared == nil || prepared.rolledBack {
+	if prepared == nil || prepared.rolledBack || prepared.finalized {
 		return nil
 	}
 	prepared.rolledBack = true
 	if prepared.activated {
 		a.runtimeMu.Lock()
-		a.runtimeSnapshot = prepared.previousSnapshot
+		a.publishRuntimeSnapshotLocked(prepared.previousSnapshot)
 		a.tracerShutdown = prepared.oldTracer
 		a.meterShutdown = prepared.oldMeter
 		a.runtimeMu.Unlock()
@@ -307,15 +343,22 @@ func (a *App) rollbackRuntimeAdapters(prepared *preparedRuntimeAdapters) error {
 }
 
 func (a *App) finalizeRuntimeAdapters(prepared *preparedRuntimeAdapters) error {
-	if prepared == nil || prepared.finalized {
+	if prepared == nil || prepared.finalized || prepared.rolledBack {
 		return nil
 	}
 	prepared.finalized = true
+	oldTracer, oldMeter := prepared.oldTracer, prepared.oldMeter
+	if prepared.reuseTracer {
+		oldTracer = nil
+	}
+	if prepared.reuseMeter {
+		oldMeter = nil
+	}
 	return shutdownPreparedAdapters(
 		context.Background(),
 		a.runtimeLogger(),
-		prepared.oldTracer,
-		prepared.oldMeter,
+		oldTracer,
+		oldMeter,
 	)
 }
 
@@ -376,19 +419,24 @@ func shutdownPreparedAdapters(
 func (a *App) shutdownRuntimeAdapters(ctx context.Context) error {
 	a.runtimeMu.Lock()
 	pending := a.pendingRuntimeAdapters
-	tracerShutdown := a.tracerShutdown
-	meterShutdown := a.meterShutdown
-	lease := a.processDefaultsLease
 	a.pendingRuntimeAdapters = nil
-	a.tracerShutdown = nil
-	a.meterShutdown = nil
-	a.processDefaultsLease = nil
 	a.runtimeMu.Unlock()
 
 	var err error
 	if pending != nil {
 		err = errors.Join(err, a.rollbackRuntimeAdapters(pending))
 	}
+
+	// Rollback restores ownership of the previous providers before shutdown takes it.
+	a.runtimeMu.Lock()
+	tracerShutdown := a.tracerShutdown
+	meterShutdown := a.meterShutdown
+	lease := a.processDefaultsLease
+	a.tracerShutdown = nil
+	a.meterShutdown = nil
+	a.processDefaultsLease = nil
+	a.runtimeMu.Unlock()
+
 	if lease != nil {
 		lease.release()
 	}
@@ -477,6 +525,7 @@ type foundationRuntimeCapabilities struct {
 	tracerBuilders    map[string]xotel.TracerProviderBuilder
 	meterBuilders     map[string]xotel.MeterProviderBuilder
 	statsBuilders     map[string]stats.HandlerBuilder
+	builtinStats      bool
 	security          map[string]security.Provider
 	marshalerBuilders map[string]marshaler.MarshalerBuilder
 }
@@ -495,7 +544,15 @@ func (a *App) resolveFoundationCapabilities(
 	if err != nil {
 		return foundationRuntimeCapabilities{}, err
 	}
-	out.writerBuilders = internalruntime.BindLoggerWriterBuilders(resolved, writerBuilders)
+	out.writerBuilders = bindBuiltinCapabilities(
+		a.hub,
+		loggerWriterCapabilitySpec,
+		"foundation.capabilities",
+		writerBuilders,
+		func(b map[string]logger.WriterBuilder) map[string]logger.WriterBuilder {
+			return internalruntime.BindLoggerWriterBuilders(resolved, b)
+		},
+	)
 	handlerBuilders, err := internalruntime.ResolveNamedRuntimeCapabilities[logger.HandlerBuilder](
 		a.hub,
 		bindings,
@@ -505,10 +562,14 @@ func (a *App) resolveFoundationCapabilities(
 	if err != nil {
 		return foundationRuntimeCapabilities{}, err
 	}
-	out.handlerBuilders = internalruntime.BindLoggerHandlerBuilders(
-		resolved,
+	out.handlerBuilders = bindBuiltinCapabilities(
+		a.hub,
+		loggerHandlerCapabilitySpec,
+		"foundation.capabilities",
 		handlerBuilders,
-		out.writerBuilders,
+		func(b map[string]logger.HandlerBuilder) map[string]logger.HandlerBuilder {
+			return internalruntime.BindLoggerHandlerBuilders(resolved, b, out.writerBuilders)
+		},
 	)
 	out.tracerBuilders, err = internalruntime.ResolveNamedRuntimeCapabilities[xotel.TracerProviderBuilder](
 		a.hub,
@@ -537,7 +598,13 @@ func (a *App) resolveFoundationCapabilities(
 	if err != nil {
 		return foundationRuntimeCapabilities{}, err
 	}
-	out.statsBuilders = internalruntime.BindStatsHandlerBuilders(resolved, out.statsBuilders)
+
+	out.builtinStats = isBuiltinCapability(
+		a.hub,
+		statsHandlerCapabilitySpec,
+		"otel",
+		"observability.stats.otel",
+	)
 	out.security, err = internalruntime.ResolveNamedRuntimeCapabilities[security.Provider](
 		a.hub,
 		bindings,
@@ -564,22 +631,15 @@ func newFoundationSnapshot(
 	capabilities foundationRuntimeCapabilities,
 ) *Snapshot {
 	return &Snapshot{
-		Resolved:               resolved,
-		LoggerHandlerBuilders:  capabilities.handlerBuilders,
-		LoggerWriterBuilders:   capabilities.writerBuilders,
-		TracerProviderBuilders: capabilities.tracerBuilders,
-		MeterProviderBuilders:  capabilities.meterBuilders,
-		StatsHandlerBuilders:   capabilities.statsBuilders,
-		ServerStats: stats.BuildHandlerChainWithBuilders(
-			resolved.Telemetry.Stats,
-			capabilities.statsBuilders,
-			true,
-		),
-		ClientStats: stats.BuildHandlerChainWithBuilders(
-			resolved.Telemetry.Stats,
-			capabilities.statsBuilders,
-			false,
-		),
+		Resolved:                         resolved,
+		LoggerHandlerBuilders:            capabilities.handlerBuilders,
+		LoggerWriterBuilders:             capabilities.writerBuilders,
+		TracerProviderBuilders:           capabilities.tracerBuilders,
+		MeterProviderBuilders:            capabilities.meterBuilders,
+		StatsHandlerBuilders:             capabilities.statsBuilders,
+		builtinStats:                     capabilities.builtinStats,
+		ServerStats:                      stats.NoOpHandler,
+		ClientStats:                      stats.NoOpHandler,
 		SecurityProviders:                capabilities.security,
 		SecurityProfiles:                 map[string]security.Profile{},
 		MarshalerBuilderMap:              capabilities.marshalerBuilders,
@@ -681,6 +741,15 @@ func (a *App) configureRESTProviders(next *Snapshot, bindings map[string][]strin
 		return err
 	}
 	for name, provider := range restProviders {
+		if !isBuiltinCapability(
+			a.hub,
+			restMiddlewareCapabilitySpec,
+			name,
+			"connectivity.capabilities",
+		) {
+			next.RESTMiddlewareProviderMap[name] = provider
+			continue
+		}
 		switch name {
 		case "logger":
 			next.RESTMiddlewareProviderMap[name] = rest.BuiltinLoggingProviderWithLogger(
@@ -709,7 +778,12 @@ func (a *App) configureRegistryProviders(
 		return err
 	}
 	maps.Copy(next.RegistryProviders, registryProviders)
-	if _, ok := next.RegistryProviders["multi_registry"]; ok {
+	if isBuiltinCapability(
+		a.hub,
+		registryProviderCapabilitySpec,
+		"multi_registry",
+		"connectivity.capabilities",
+	) {
 		next.RegistryProviders["multi_registry"] = registry.BuiltinProviderWithFactory(
 			func(typeName string, cfg map[string]any) (registry.Registry, error) {
 				return next.NewRegistryByType(typeName, cfg)
@@ -750,7 +824,7 @@ func (a *App) configureBalancerProviders(
 		return err
 	}
 	maps.Copy(next.BalancerProviders, balancerProviders)
-	next.BalancerProviders["round_robin"] = balancer.BuiltinProvider()
+
 	return nil
 }
 
@@ -769,6 +843,15 @@ func (a *App) configureTransportProviders(
 		return err
 	}
 	for name, provider := range serverProviders {
+		if !isBuiltinCapability(
+			a.hub,
+			transportServerProviderCapabilitySpec,
+			name,
+			"connectivity.capabilities",
+		) {
+			next.TransportServerProviders[name] = provider
+			continue
+		}
 		switch name {
 		case grpcprotocol.Protocol:
 			next.TransportServerProviders[name] = grpcprotocol.ServerProviderWithSettings(
@@ -798,6 +881,15 @@ func (a *App) configureTransportProviders(
 		return err
 	}
 	for name, provider := range clientProviders {
+		if !isBuiltinCapability(
+			a.hub,
+			transportClientProviderCapabilitySpec,
+			name,
+			"connectivity.capabilities",
+		) {
+			next.TransportClientProviders[name] = provider
+			continue
+		}
 		switch name {
 		case grpcprotocol.Protocol:
 			next.TransportClientProviders[name] = grpcprotocol.ClientProviderWithSettings(
@@ -930,7 +1022,11 @@ func copyOrderedRuntimeCapabilities[T any](
 		return err
 	}
 	maps.Copy(dst, providers)
-	maps.Copy(dst, preferred)
+	for name, provider := range preferred {
+		if isBuiltinCapability(hub, spec, name, "connectivity.capabilities") {
+			dst[name] = provider
+		}
+	}
 	return nil
 }
 
@@ -946,4 +1042,39 @@ func runtimeRequiresRestart(current, next *Snapshot) bool {
 		return false
 	}
 	return internalruntime.ResolvedRequiresRestart(current.Resolved, next.Resolved)
+}
+
+func isBuiltinCapability(hub *module.Hub, spec module.CapabilitySpec, name, source string) bool {
+	if hub == nil {
+		return false
+	}
+	for _, capability := range hub.Diagnostics().Capabilities {
+		if capability.Spec != spec.Name {
+			continue
+		}
+		for _, provider := range capability.Providers {
+			if provider.Name == name {
+				return provider.Module == source
+			}
+		}
+	}
+	return false
+}
+
+func bindBuiltinCapabilities[T any](
+	hub *module.Hub,
+	spec module.CapabilitySpec,
+	source string,
+	builders map[string]T,
+	bind func(map[string]T) map[string]T,
+) map[string]T {
+	builtin := make(map[string]T)
+	for name, builder := range builders {
+		if isBuiltinCapability(hub, spec, name, source) {
+			builtin[name] = builder
+		}
+	}
+	out := maps.Clone(builders)
+	maps.Copy(out, bind(builtin))
+	return out
 }

@@ -175,13 +175,12 @@ func (p *planner) recordDisabledModuleOverrides(
 func (p *planner) collectProviders(index candidateActivationIndex) {
 	indexed := map[string]map[string]struct{}{}
 	for _, mod := range p.modules {
-		for specName, providerNames := range index.capabilityNames[mod.Name()] {
-			if indexed[specName] == nil {
-				indexed[specName] = map[string]struct{}{}
+		for _, capability := range index.capabilitiesForModule(mod.Name()) {
+			spec := index.capabilitySpecs[capability.specID]
+			if indexed[spec.Name] == nil {
+				indexed[spec.Name] = map[string]struct{}{}
 			}
-			for _, providerName := range providerNames {
-				indexed[specName][providerName] = struct{}{}
-			}
+			indexed[spec.Name][capability.name] = struct{}{}
 		}
 	}
 	for specName, providers := range indexed {
@@ -272,13 +271,22 @@ func (p *planner) validateAutoModule(
 	if !ok {
 		return nil
 	}
-	actual := index.capabilitySpecs[name]
+	actual := index.capabilitiesForModule(name)
 	if len(declared) == 0 {
 		return nil
 	}
 	for specName, spec := range declared {
-		got, ok := actual[specName]
-		if !ok {
+		var got module.CapabilitySpec
+		found := false
+		for _, capability := range actual {
+			capabilitySpec := index.capabilitySpecs[capability.specID]
+			if capabilitySpec.Name == specName {
+				got = capabilitySpec
+				found = true
+				break
+			}
+		}
+		if !found {
 			return newError(
 				ErrInvalidAutoRule,
 				stagePlan,
@@ -305,16 +313,21 @@ func (p *planner) validateAutoModule(
 			)
 		}
 	}
-	for specName := range actual {
-		if _, ok := declared[specName]; ok {
+	for _, capability := range actual {
+		capabilitySpec := index.capabilitySpecs[capability.specID]
+		if _, ok := declared[capabilitySpec.Name]; ok {
 			continue
 		}
 		return newError(
 			ErrInvalidAutoRule,
 			stagePlan,
-			fmt.Sprintf("module %q auto spec is missing capability %q", name, specName),
+			fmt.Sprintf(
+				"module %q auto spec is missing capability %q",
+				name,
+				capabilitySpec.Name,
+			),
 			nil,
-			map[string]string{"module": name, "capability": specName},
+			map[string]string{"module": name, "capability": capabilitySpec.Name},
 		)
 	}
 	return nil

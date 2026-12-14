@@ -15,17 +15,54 @@
 package config
 
 import (
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/creasty/defaults"
 	"github.com/mitchellh/mapstructure"
 
 	"github.com/codesjoy/yggdrasil/v3/internal/configtree"
 )
+
+var defaultableTypes sync.Map // map[reflect.Type]bool
+
+var decodeCloneTargets sync.Map // map[reflect.Type]bool
+
+var decodeHookTargets sync.Map // map[reflect.Type]bool
+
+var decodeSourceCloneCache sync.Map // map[decodeSourceKey]decodeSourceCacheEntry
+
+var decodeSourceCloneCacheSize atomic.Int64
+
+var setterType = reflect.TypeOf((*defaults.Setter)(nil)).Elem()
+
+var textUnmarshalerType = reflect.TypeOf((*encoding.TextUnmarshaler)(nil)).Elem()
+
+var durationType = reflect.TypeOf(time.Duration(0))
+
+var snapshotDecodeHook = mapstructure.ComposeDecodeHookFunc(
+	mapstructure.TextUnmarshallerHookFunc(),
+	mapstructure.StringToTimeDurationHookFunc(),
+)
+
+type decodeSourceKey struct {
+	typ  reflect.Type
+	ptr  uintptr
+	len  int
+	kind reflect.Kind
+}
+
+type decodeSourceCacheEntry struct {
+	source   any
+	requires bool
+}
 
 // Snapshot is an immutable configuration snapshot or subsection.
 type Snapshot struct {
@@ -40,9 +77,9 @@ func NewSnapshot(value any) Snapshot {
 // Section returns a nested immutable snapshot.
 func (s Snapshot) Section(path ...string) Snapshot {
 	if len(path) == 0 {
-		return NewSnapshot(s.value)
+		return s
 	}
-	return NewSnapshot(Lookup(s.value, path...))
+	return Snapshot{value: lookupRaw(s.value, path...)}
 }
 
 // Decode decodes the snapshot into the target value.
@@ -82,20 +119,24 @@ func decodeInto(src, target any) error {
 	elem := value.Elem()
 	if src == nil {
 		if elem.Kind() == reflect.Struct {
-			return defaults.Set(target)
+			return applyDefaults(target)
 		}
 		return nil
 	}
-	src = configtree.NormalizeValue(src)
+	if decodeTargetRequiresClone(reflect.TypeOf(target)) ||
+		decodeSourceRequiresClone(reflect.ValueOf(src)) {
+		src = configtree.NormalizeValue(src)
+	}
 
 	switch src.(type) {
 	case map[string]any, []any:
+		var decodeHook mapstructure.DecodeHookFunc
+		if decodeTargetUsesHooks(elem.Type()) {
+			decodeHook = snapshotDecodeHook
+		}
 		cfg := mapstructure.DecoderConfig{
-			DecodeHook: mapstructure.ComposeDecodeHookFunc(
-				mapstructure.TextUnmarshallerHookFunc(),
-				mapstructure.StringToTimeDurationHookFunc(),
-			),
-			Result: target,
+			DecodeHook: decodeHook,
+			Result:     target,
 		}
 		decoder, err := mapstructure.NewDecoder(&cfg)
 		if err != nil {
@@ -128,32 +169,259 @@ func decodeInto(src, target any) error {
 	}
 
 	if elem.Kind() == reflect.Struct {
-		return defaults.Set(target)
+		return applyDefaults(target)
 	}
 	return nil
 }
 
+func decodeTargetRequiresClone(typ reflect.Type) bool {
+	if typ == nil {
+		return false
+	}
+	if cached, ok := decodeCloneTargets.Load(typ); ok {
+		return cached.(bool)
+	}
+	result := decodeTargetTypeRequiresClone(typ, map[reflect.Type]bool{})
+	decodeCloneTargets.Store(typ, result)
+	return result
+}
+
+func decodeTargetTypeRequiresClone(typ reflect.Type, visiting map[reflect.Type]bool) bool {
+	if typ == nil || visiting[typ] {
+		return false
+	}
+	visiting[typ] = true
+	defer delete(visiting, typ)
+
+	switch typ.Kind() {
+	case reflect.Interface:
+		return true
+	case reflect.Array, reflect.Slice:
+		return decodeTargetTypeRequiresClone(typ.Elem(), visiting)
+	case reflect.Map:
+		return decodeTargetTypeRequiresClone(typ.Elem(), visiting)
+	case reflect.Pointer:
+		return decodeTargetTypeRequiresClone(typ.Elem(), visiting)
+	case reflect.Struct:
+		for index := range typ.NumField() {
+			if decodeTargetTypeRequiresClone(typ.Field(index).Type, visiting) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func decodeTargetUsesHooks(typ reflect.Type) bool {
+	if typ == nil {
+		return false
+	}
+	if cached, ok := decodeHookTargets.Load(typ); ok {
+		return cached.(bool)
+	}
+	result := decodeHookTargetType(typ, map[reflect.Type]bool{})
+	decodeHookTargets.Store(typ, result)
+	return result
+}
+
+func decodeHookTargetType(typ reflect.Type, visiting map[reflect.Type]bool) bool {
+	if typ == nil || visiting[typ] {
+		return false
+	}
+	visiting[typ] = true
+	defer delete(visiting, typ)
+
+	if typ == durationType || typ.Implements(textUnmarshalerType) {
+		return true
+	}
+	if typ.Kind() != reflect.Pointer &&
+		reflect.PointerTo(typ).Implements(textUnmarshalerType) {
+		return true
+	}
+	switch typ.Kind() {
+	case reflect.Array, reflect.Slice:
+		return decodeHookTargetType(typ.Elem(), visiting)
+	case reflect.Map:
+		return decodeHookTargetType(typ.Key(), visiting) ||
+			decodeHookTargetType(typ.Elem(), visiting)
+	case reflect.Pointer:
+		return decodeHookTargetType(typ.Elem(), visiting)
+	case reflect.Struct:
+		for index := range typ.NumField() {
+			if decodeHookTargetType(typ.Field(index).Type, visiting) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func decodeSourceRequiresClone(value reflect.Value) bool {
+	key, cacheable := decodeSourceCacheKey(value)
+	if cacheable {
+		if cached, ok := decodeSourceCloneCache.Load(key); ok {
+			return cached.(decodeSourceCacheEntry).requires
+		}
+	}
+
+	result := decodeSourceValueRequiresClone(value, map[decodeSourceKey]struct{}{})
+	if !cacheable || decodeSourceCloneCacheSize.Load() >= 4096 {
+		return result
+	}
+	actual, loaded := decodeSourceCloneCache.LoadOrStore(key, decodeSourceCacheEntry{
+		source:   value.Interface(),
+		requires: result,
+	})
+	if !loaded {
+		decodeSourceCloneCacheSize.Add(1)
+	}
+	return actual.(decodeSourceCacheEntry).requires
+}
+
+func decodeSourceCacheKey(value reflect.Value) (decodeSourceKey, bool) {
+	if !value.IsValid() || (value.Kind() != reflect.Map && value.Kind() != reflect.Slice) {
+		return decodeSourceKey{}, false
+	}
+	ptr := uintptr(value.UnsafePointer())
+	if ptr == 0 {
+		return decodeSourceKey{}, false
+	}
+	return decodeSourceKey{
+		typ:  value.Type(),
+		ptr:  ptr,
+		len:  value.Len(),
+		kind: value.Kind(),
+	}, true
+}
+
+func decodeSourceValueRequiresClone(
+	value reflect.Value,
+	visiting map[decodeSourceKey]struct{},
+) bool {
+	if !value.IsValid() {
+		return false
+	}
+	switch value.Kind() {
+	case reflect.Interface:
+		if value.IsNil() {
+			return false
+		}
+		return decodeSourceValueRequiresClone(value.Elem(), visiting)
+	case reflect.Pointer, reflect.Struct:
+		return true
+	case reflect.Map, reflect.Slice, reflect.Array:
+	default:
+		return false
+	}
+
+	key := decodeSourceKey{typ: value.Type(), kind: value.Kind()}
+	if value.Kind() != reflect.Array {
+		key.ptr = uintptr(value.UnsafePointer())
+		key.len = value.Len()
+	}
+	if key.ptr != 0 {
+		if _, ok := visiting[key]; ok {
+			return true
+		}
+		visiting[key] = struct{}{}
+		defer delete(visiting, key)
+	}
+
+	switch value.Kind() {
+	case reflect.Map:
+		iter := value.MapRange()
+		for iter.Next() {
+			if decodeSourceValueRequiresClone(iter.Value(), visiting) {
+				return true
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for index := 0; index < value.Len(); index++ {
+			if decodeSourceValueRequiresClone(value.Index(index), visiting) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func applyDefaults(target any) error {
+	if !hasDefaultBehavior(reflect.TypeOf(target)) {
+		return nil
+	}
+	return defaults.Set(target)
+}
+
+func hasDefaultBehavior(typ reflect.Type) bool {
+	if typ == nil {
+		return false
+	}
+	if cached, ok := defaultableTypes.Load(typ); ok {
+		return cached.(bool)
+	}
+	result := defaultBehavior(typ, map[reflect.Type]bool{})
+	defaultableTypes.Store(typ, result)
+	return result
+}
+
+func defaultBehavior(typ reflect.Type, visiting map[reflect.Type]bool) bool {
+	if typ == nil {
+		return false
+	}
+	if visiting[typ] {
+		return false
+	}
+	visiting[typ] = true
+	defer delete(visiting, typ)
+
+	for typ.Kind() == reflect.Pointer {
+		if typ.Implements(setterType) {
+			return true
+		}
+		typ = typ.Elem()
+		if typ == nil {
+			return false
+		}
+	}
+	if typ.Kind() != reflect.Struct {
+		switch typ.Kind() {
+		case reflect.Array, reflect.Slice, reflect.Map:
+			return defaultBehavior(typ.Elem(), visiting)
+		default:
+			return false
+		}
+	}
+	if typ.Implements(setterType) || reflect.PointerTo(typ).Implements(setterType) {
+		return true
+	}
+	for index := range typ.NumField() {
+		field := typ.Field(index)
+		tag, tagged := field.Tag.Lookup("default")
+		if tagged && tag != "-" {
+			return true
+		}
+		if defaultBehavior(field.Type, visiting) {
+			return true
+		}
+	}
+	return false
+}
+
 // Lookup returns a deep-cloned value from the given path.
 func Lookup(value any, path ...string) any {
-	if len(path) == 0 {
-		return configtree.NormalizeValue(value)
-	}
+	return configtree.NormalizeValue(lookupRaw(value, path...))
+}
+
+func lookupRaw(value any, path ...string) any {
 	current := value
-	for i, segment := range path {
-		nextMap, ok := current.(map[string]any)
+	for _, segment := range path {
+		values, ok := current.(map[string]any)
 		if !ok {
 			return nil
 		}
-		next, ok := nextMap[segment]
-		if !ok {
-			return nil
-		}
-		if i == len(path)-1 {
-			return configtree.NormalizeValue(next)
-		}
-		current = next
+		current = values[segment]
 	}
-	return nil
+	return current
 }
 
 // SetPath writes a normalized value into the provided map using path segments.

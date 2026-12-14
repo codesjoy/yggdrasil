@@ -19,25 +19,62 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+
+	"github.com/codesjoy/yggdrasil/v3/internal/configtree"
 )
 
 var (
 	mu             sync.RWMutex
 	handlerBuilder = map[string]HandlerBuilder{}
-	svrOnce        sync.Once
-	svrHandler     Handler
-	cliOnce        sync.Once
-	cliHandler     Handler
+	generation     *handlerGeneration
 
 	// NoOpHandler is a no-op handler.
-	NoOpHandler Handler = &handlerChain{}
+	NoOpHandler Handler = &noopHandler{}
 )
+
+type handlerGeneration struct {
+	settings               Settings
+	builders               map[string]HandlerBuilder
+	serverOnce, clientOnce sync.Once
+	server, client         Handler
+}
+
+type noopHandler struct{}
+
+func (*noopHandler) TagRPC(ctx context.Context, _ RPCTagInfo) context.Context      { return ctx }
+func (*noopHandler) HandleRPC(context.Context, RPCStats)                           {}
+func (*noopHandler) TagChannel(ctx context.Context, _ ChanTagInfo) context.Context { return ctx }
+func (*noopHandler) HandleChannel(context.Context, ChanStats)                      {}
+func (*noopHandler) isNoOpHandler()                                                {}
+
+// IsNoOpHandler reports whether handler is the framework's built-in no-op handler.
+func IsNoOpHandler(handler Handler) bool {
+	if handler == nil {
+		return true
+	}
+	_, ok := handler.(interface{ isNoOpHandler() })
+	return ok
+}
+
+func currentGeneration() *handlerGeneration {
+	mu.Lock()
+	defer mu.Unlock()
+	if generation == nil {
+		builders := make(map[string]HandlerBuilder, len(handlerBuilder))
+		for name, builder := range handlerBuilder {
+			builders[name] = builder
+		}
+		generation = &handlerGeneration{settings: settingsV, builders: builders}
+	}
+	return generation
+}
 
 // RegisterHandlerBuilder registers a HandlerBuilder.
 func RegisterHandlerBuilder(name string, builder HandlerBuilder) {
 	mu.Lock()
 	defer mu.Unlock()
 	handlerBuilder[name] = builder
+	generation = nil
 }
 
 // ConfigureHandlerBuilders replaces all handler builders and resets cached chains.
@@ -49,10 +86,7 @@ func ConfigureHandlerBuilders(builders map[string]HandlerBuilder) {
 		next[name] = builder
 	}
 	handlerBuilder = next
-	svrOnce = sync.Once{}
-	cliOnce = sync.Once{}
-	svrHandler = nil
-	cliHandler = nil
+	generation = nil
 }
 
 // GetHandlerBuilder gets a HandlerBuilder by name.
@@ -127,36 +161,20 @@ func (h *handlerChain) HandleChannel(ctx context.Context, cs ChanStats) {
 
 // GetServerHandler gets the server side stats handler.
 func GetServerHandler() Handler {
-	svrOnce.Do(func() {
-		svrHandler = BuildHandlerChainWithBuilders(
-			CurrentSettings(),
-			currentHandlerBuilders(),
-			true,
-		)
-	})
-	return svrHandler
+	g := currentGeneration()
+	g.serverOnce.Do(
+		func() { g.server = BuildHandlerChainWithBuilders(g.settings, g.builders, true) },
+	)
+	return g.server
 }
 
 // GetClientHandler gets the client side stats handler.
 func GetClientHandler() Handler {
-	cliOnce.Do(func() {
-		cliHandler = BuildHandlerChainWithBuilders(
-			CurrentSettings(),
-			currentHandlerBuilders(),
-			false,
-		)
-	})
-	return cliHandler
-}
-
-func currentHandlerBuilders() map[string]HandlerBuilder {
-	mu.RLock()
-	defer mu.RUnlock()
-	out := make(map[string]HandlerBuilder, len(handlerBuilder))
-	for name, builder := range handlerBuilder {
-		out[name] = builder
-	}
-	return out
+	g := currentGeneration()
+	g.clientOnce.Do(
+		func() { g.client = BuildHandlerChainWithBuilders(g.settings, g.builders, false) },
+	)
+	return g.client
 }
 
 // BuildHandlerChainWithBuilders builds one stats handler chain from explicit settings and builders.
@@ -176,9 +194,18 @@ func BuildHandlerChainWithBuilders(
 			slog.Warn("fault to get stats handler builder", slog.String("name", name))
 			continue
 		}
-		h.handlers = append(h.handlers, builder(isServer))
+		if built := builder(isServer); built != nil {
+			h.handlers = append(h.handlers, built)
+		}
 	}
-	return h
+	switch len(h.handlers) {
+	case 0:
+		return NoOpHandler
+	case 1:
+		return h.handlers[0]
+	default:
+		return h
+	}
 }
 
 // ProviderSettings contains provider-specific stats payloads.
@@ -193,27 +220,24 @@ type Settings struct {
 	Providers ProviderSettings `mapstructure:"providers"`
 }
 
-var (
-	settingsMu sync.RWMutex
-	settingsV  Settings
-)
+var settingsV Settings
 
 // Configure replaces the stats settings and clears memoized handler chains.
 func Configure(next Settings) {
-	settingsMu.Lock()
-	defer settingsMu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
+	next.Providers.OTel = configtree.NormalizeMap(next.Providers.OTel)
 	settingsV = next
-	svrOnce = sync.Once{}
-	cliOnce = sync.Once{}
-	svrHandler = nil
-	cliHandler = nil
+	generation = nil
 }
 
 // CurrentSettings returns the current stats settings.
 func CurrentSettings() Settings {
-	settingsMu.RLock()
-	defer settingsMu.RUnlock()
-	return settingsV
+	mu.RLock()
+	defer mu.RUnlock()
+	out := settingsV
+	out.Providers.OTel = configtree.NormalizeMap(out.Providers.OTel)
+	return out
 }
 
 // ParseHandlerNames parses a comma-separated handler list, trimming spaces and

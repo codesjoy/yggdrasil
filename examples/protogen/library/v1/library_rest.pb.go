@@ -4,25 +4,21 @@ package libraryv1
 
 import (
 	context "context"
-	io "io"
-	http "net/http"
-
 	xerror "github.com/codesjoy/pkg/basic/xerror"
-	v5 "github.com/go-chi/chi/v5"
-	code "google.golang.org/genproto/googleapis/rpc/code"
-
 	interceptor "github.com/codesjoy/yggdrasil/v3/rpc/interceptor"
 	rest "github.com/codesjoy/yggdrasil/v3/transport/gateway/rest"
 	server "github.com/codesjoy/yggdrasil/v3/transport/runtime/server"
 	marshaler "github.com/codesjoy/yggdrasil/v3/transport/support/marshaler"
+	v5 "github.com/go-chi/chi/v5"
+	code "google.golang.org/genproto/googleapis/rpc/code"
+	io "io"
+	http "net/http"
 )
 
 // This is a compile-time assertion to ensure that this generated file
 // is compatible with the yggdrasil package it is being compiled against.
-var (
-	_ = new(marshaler.ProtoMarshaler)
-	_ = io.EOF
-)
+var _ = new(marshaler.ProtoMarshaler)
+var _ = io.EOF
 
 func local_handler_LibraryService_CreateShelf_0(w http.ResponseWriter, r *http.Request, server interface{}, unaryInt interceptor.UnaryServerInterceptor) (interface{}, error) {
 	protoReq := &CreateShelfRequest{}
@@ -37,8 +33,10 @@ func local_handler_LibraryService_CreateShelf_0(w http.ResponseWriter, r *http.R
 		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
 	}
 
-	if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "shelf"); err != nil {
-		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+	if r.URL.RawQuery != "" {
+		if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "shelf"); err != nil {
+			return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+		}
 	}
 
 	if unaryInt == nil {
@@ -58,8 +56,14 @@ func local_handler_LibraryService_CreateShelf_0(w http.ResponseWriter, r *http.R
 func local_handler_LibraryService_GetShelf_0(w http.ResponseWriter, r *http.Request, server interface{}, unaryInt interceptor.UnaryServerInterceptor) (interface{}, error) {
 	protoReq := &GetShelfRequest{}
 
-	if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "name"); err != nil {
-		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+	if r.URL.RawQuery != "" {
+		if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "name"); err != nil {
+			return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+		}
+	}
+
+	if v5.URLParam(r, "params1") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found name")
 	}
 
 	if val := "shelves/" + v5.URLParam(r, "params1"); len(val) == 0 {
@@ -85,8 +89,10 @@ func local_handler_LibraryService_GetShelf_0(w http.ResponseWriter, r *http.Requ
 func local_handler_LibraryService_ListShelves_0(w http.ResponseWriter, r *http.Request, server interface{}, unaryInt interceptor.UnaryServerInterceptor) (interface{}, error) {
 	protoReq := &ListShelvesRequest{}
 
-	if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query()); err != nil {
-		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+	if r.URL.RawQuery != "" {
+		if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query()); err != nil {
+			return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+		}
 	}
 
 	if unaryInt == nil {
@@ -106,8 +112,14 @@ func local_handler_LibraryService_ListShelves_0(w http.ResponseWriter, r *http.R
 func local_handler_LibraryService_DeleteShelf_0(w http.ResponseWriter, r *http.Request, server interface{}, unaryInt interceptor.UnaryServerInterceptor) (interface{}, error) {
 	protoReq := &DeleteShelfRequest{}
 
-	if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "name"); err != nil {
-		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+	if r.URL.RawQuery != "" {
+		if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "name"); err != nil {
+			return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+		}
+	}
+
+	if v5.URLParam(r, "params1") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found name")
 	}
 
 	if val := "shelves/" + v5.URLParam(r, "params1"); len(val) == 0 {
@@ -136,6 +148,10 @@ func local_handler_LibraryService_MergeShelves_0(w http.ResponseWriter, r *http.
 	inbound := marshaler.InboundFromContext(r.Context())
 	if err := inbound.NewDecoder(r.Body).Decode(protoReq); err != nil && err != io.EOF {
 		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+	}
+
+	if v5.URLParam(r, "params1") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found name")
 	}
 
 	if val := "shelves/" + v5.URLParam(r, "params1"); len(val) == 0 {
@@ -171,8 +187,14 @@ func local_handler_LibraryService_CreateBook_0(w http.ResponseWriter, r *http.Re
 		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
 	}
 
-	if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "book", "parent"); err != nil {
-		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+	if r.URL.RawQuery != "" {
+		if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "book", "parent"); err != nil {
+			return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+		}
+	}
+
+	if v5.URLParam(r, "params1") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found parent")
 	}
 
 	if val := "shelves/" + v5.URLParam(r, "params1"); len(val) == 0 {
@@ -198,8 +220,18 @@ func local_handler_LibraryService_CreateBook_0(w http.ResponseWriter, r *http.Re
 func local_handler_LibraryService_GetBook_0(w http.ResponseWriter, r *http.Request, server interface{}, unaryInt interceptor.UnaryServerInterceptor) (interface{}, error) {
 	protoReq := &GetBookRequest{}
 
-	if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "name"); err != nil {
-		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+	if r.URL.RawQuery != "" {
+		if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "name"); err != nil {
+			return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+		}
+	}
+
+	if v5.URLParam(r, "params1") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found name")
+	}
+
+	if v5.URLParam(r, "params2") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found name")
 	}
 
 	if val := "shelves/" + v5.URLParam(r, "params1") + "/books/" + v5.URLParam(r, "params2"); len(val) == 0 {
@@ -225,8 +257,14 @@ func local_handler_LibraryService_GetBook_0(w http.ResponseWriter, r *http.Reque
 func local_handler_LibraryService_ListBooks_0(w http.ResponseWriter, r *http.Request, server interface{}, unaryInt interceptor.UnaryServerInterceptor) (interface{}, error) {
 	protoReq := &ListBooksRequest{}
 
-	if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "parent"); err != nil {
-		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+	if r.URL.RawQuery != "" {
+		if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "parent"); err != nil {
+			return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+		}
+	}
+
+	if v5.URLParam(r, "params1") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found parent")
 	}
 
 	if val := "shelves/" + v5.URLParam(r, "params1"); len(val) == 0 {
@@ -252,8 +290,18 @@ func local_handler_LibraryService_ListBooks_0(w http.ResponseWriter, r *http.Req
 func local_handler_LibraryService_DeleteBook_0(w http.ResponseWriter, r *http.Request, server interface{}, unaryInt interceptor.UnaryServerInterceptor) (interface{}, error) {
 	protoReq := &DeleteBookRequest{}
 
-	if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "name"); err != nil {
-		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+	if r.URL.RawQuery != "" {
+		if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "name"); err != nil {
+			return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+		}
+	}
+
+	if v5.URLParam(r, "params1") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found name")
+	}
+
+	if v5.URLParam(r, "params2") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found name")
 	}
 
 	if val := "shelves/" + v5.URLParam(r, "params1") + "/books/" + v5.URLParam(r, "params2"); len(val) == 0 {
@@ -289,8 +337,18 @@ func local_handler_LibraryService_UpdateBook_0(w http.ResponseWriter, r *http.Re
 		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
 	}
 
-	if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "book", "book.name"); err != nil {
-		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+	if r.URL.RawQuery != "" {
+		if err := rest.PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(), "book", "book.name"); err != nil {
+			return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+		}
+	}
+
+	if v5.URLParam(r, "params1") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found book.name")
+	}
+
+	if v5.URLParam(r, "params2") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found book.name")
 	}
 
 	if val := "shelves/" + v5.URLParam(r, "params1") + "/books/" + v5.URLParam(r, "params2"); len(val) == 0 {
@@ -319,6 +377,14 @@ func local_handler_LibraryService_MoveBook_0(w http.ResponseWriter, r *http.Requ
 	inbound := marshaler.InboundFromContext(r.Context())
 	if err := inbound.NewDecoder(r.Body).Decode(protoReq); err != nil && err != io.EOF {
 		return nil, xerror.Wrap(err, code.Code_INVALID_ARGUMENT, "")
+	}
+
+	if v5.URLParam(r, "params1") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found name")
+	}
+
+	if v5.URLParam(r, "params2") == "" {
+		return nil, xerror.New(code.Code_INVALID_ARGUMENT, "not found name")
 	}
 
 	if val := "shelves/" + v5.URLParam(r, "params1") + "/books/" + v5.URLParam(r, "params2"); len(val) == 0 {

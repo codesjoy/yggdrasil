@@ -95,7 +95,8 @@ Supported:
 
 - single-module configuration changes when the module implements `Reloadable`;
 - logger level / writer parameter changes;
-- telemetry exporter parameter changes;
+- telemetry exporter parameter changes owned by a module with staged reload support;
+  built-in provider changes that cannot switch safely require a restart before commit;
 - registry / resolver client parameter changes when the provider supports staged reload.
 
 Restart-required:

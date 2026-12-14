@@ -48,12 +48,19 @@ func local_handler_{{$.ServiceType}}_{{ .Name }}_{{.Num}}(w {{$.HTTPPkg}}Respons
 			}
 		{{end -}}
 		{{if $method.HasQueryParams }}
+ if r.URL.RawQuery != "" {
 			if err := {{$.RestPkg}}PopulateQueryParametersContext(r.Context(), protoReq, r.URL.Query(){{range $fieldPath := $method.QueryParameterExclusions}}, {{$fieldPath | printf "%q"}}{{end}}); err != nil {
 				return nil,  {{$.StatusPkg}}Wrap(err, {{$.CodePkg}}Code_INVALID_ARGUMENT, "")
 			}
+ }
 		{{end -}}
 
 		{{- range  $binding := .PathBindings}}
+ {{range $segment := $binding.Segments}}{{if $segment.Param}}
+ if {{$.ChiPkg}}URLParam(r, {{$segment.Param | printf "%q"}}) == "" {
+ return nil, {{$.StatusPkg}}New({{$.CodePkg}}Code_INVALID_ARGUMENT, "not found {{$binding.FieldPath}}")
+ }
+ {{end}}{{end}}
 			if val := {{renderPathValue $binding.Segments }}; len(val) == 0 {
 				return nil, {{$.StatusPkg}}New({{$.CodePkg}}Code_INVALID_ARGUMENT, "not found {{$binding.FieldPath}}")
 			} else if err := {{$.RestPkg}}PopulateFieldFromPathContext(r.Context(), protoReq, {{$binding.FieldPath | printf "%q"}}, val); err != nil {

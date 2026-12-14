@@ -98,6 +98,7 @@ func testFromContextMetadata(t *testing.T, accessor contextMetadataAccessor) {
 	t.Run("retrieve from context without metadata", func(t *testing.T) {
 		retrieved, ok := accessor.from(t.Context())
 		require.False(t, ok)
+		assert.Nil(t, retrieved)
 		assert.Empty(t, retrieved)
 	})
 
@@ -269,12 +270,14 @@ func testFromStreamMetadata(t *testing.T, accessor streamMetadataAccessor) {
 	t.Run(fmt.Sprintf("retrieve %s from non-stream context", accessor.kind), func(t *testing.T) {
 		values, ok := accessor.get(t.Context())
 		require.False(t, ok)
+		assert.Nil(t, values)
 		assert.Empty(t, values)
 	})
 
 	t.Run(fmt.Sprintf("retrieve %s when not set", accessor.kind), func(t *testing.T) {
 		values, ok := accessor.get(WithStreamContext(t.Context()))
 		require.False(t, ok)
+		assert.Nil(t, values)
 		assert.Empty(t, values)
 	})
 

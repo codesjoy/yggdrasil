@@ -79,6 +79,8 @@ type diagnosticsState struct {
 	restartRequired     map[string]bool
 	reloadState         ReloadState
 	dependencyErrors    []string
+	dependencyByModule  map[string][]string
+	capabilityBySpec    map[string][]string
 	capabilityConflicts []string
 	moduleConflicts     map[string][]string
 	capabilityBindings  map[string]capabilityBinding
@@ -109,14 +111,20 @@ func (h *Hub) diagnosticsState() diagnosticsState {
 		requestedBindings[name] = append([]string(nil), items...)
 	}
 
+	mods := h.topoOrder
+	if len(mods) == 0 {
+		mods = h.modules
+	}
 	return diagnosticsState{
-		modules:             append([]Module(nil), h.topoOrder...),
+		modules:             append([]Module(nil), mods...),
 		lastStableTopology:  append([]Module(nil), h.lastStableTopo...),
 		topologyLayer:       cloneIntMap(h.topoLayer),
 		started:             cloneBoolMap(h.started),
 		restartRequired:     cloneBoolMap(h.restartFlag),
 		reloadState:         h.reloadState,
 		dependencyErrors:    append([]string(nil), h.dependencyErrors...),
+		dependencyByModule:  normalizeModuleConflicts(h.dependencyByModule),
+		capabilityBySpec:    normalizeModuleConflicts(h.capabilityBySpec),
 		capabilityConflicts: append([]string(nil), h.capabilityConflicts...),
 		moduleConflicts:     moduleConflicts,
 		capabilityBindings:  capabilityBindings,
@@ -138,7 +146,10 @@ func modulesFromDiagnostics(state diagnosticsState) []ModuleDiag {
 			ReloadPhase:         string(state.reloadState.Phase),
 			CapabilityConflicts: append([]string(nil), state.moduleConflicts[name]...),
 		}
-		item.DependencyErrors = moduleDependencyErrors(name, state.dependencyErrors)
+		item.DependencyErrors = append([]string(nil), state.dependencyByModule[name]...)
+		if state.dependencyByModule == nil {
+			item.DependencyErrors = moduleDependencyErrors(name, state.dependencyErrors)
+		}
 		if state.reloadState.FailedModule == name {
 			item.LastReloadError = state.reloadState.LastErrorText
 		}
@@ -204,7 +215,7 @@ func capabilityDiagnostics(state diagnosticsState) []CapabilityDiag {
 			Spec:        binding.spec.Name,
 			Cardinality: binding.spec.Cardinality.String(),
 			Providers:   providers,
-			Conflicts:   capabilityConflictsForSpec(binding.spec.Name, state.capabilityConflicts),
+			Conflicts:   state.conflictsForSpec(binding.spec.Name),
 		})
 	}
 	return capabilityItems
@@ -264,7 +275,7 @@ func capabilityBindingDiagnostics(state diagnosticsState) []CapabilityBindingDia
 			Requested: requested,
 			Resolved:  resolved,
 			Missing:   missing,
-			Conflicts: capabilityConflictsForSpec(specName, state.capabilityConflicts),
+			Conflicts: state.conflictsForSpec(specName),
 		})
 	}
 	return bindingItems
@@ -319,4 +330,11 @@ func capabilityConflictsForSpec(specName string, all []string) []string {
 		}
 	}
 	return out
+}
+
+func (state diagnosticsState) conflictsForSpec(name string) []string {
+	if state.capabilityBySpec == nil {
+		return capabilityConflictsForSpec(name, state.capabilityConflicts)
+	}
+	return append([]string(nil), state.capabilityBySpec[name]...)
 }

@@ -34,8 +34,11 @@ var defaultProtoMarshaler = &ProtoMarshaler{}
 
 // NormalizeContentType canonicalizes an HTTP content-type for matching.
 func NormalizeContentType(v string) string {
-	if v == "" {
-		return ""
+	switch v {
+	case "", ContentTypeJSON, ContentTypeProto, "application/protobuf", "text/plain":
+		return v
+	case "application/json; charset=utf-8", "application/json; charset=UTF-8":
+		return ContentTypeJSON
 	}
 	ct, _, err := mime.ParseMediaType(v)
 	if err != nil {

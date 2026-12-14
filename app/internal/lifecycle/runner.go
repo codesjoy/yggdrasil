@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"time"
@@ -272,7 +273,7 @@ func (runner *Runner) loggerOrDefault() *slog.Logger {
 	if runner != nil && runner.logger != nil {
 		return runner.logger
 	}
-	return slog.Default()
+	return discardLogger
 }
 
 func (runner *Runner) withStopTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -660,3 +661,5 @@ func (runner *Runner) stopTimeout() time.Duration {
 	}
 	return runner.shutdownTimeout
 }
+
+var discardLogger = slog.New(slog.NewTextHandler(io.Discard, nil))

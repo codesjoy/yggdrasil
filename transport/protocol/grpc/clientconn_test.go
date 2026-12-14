@@ -81,16 +81,14 @@ func TestClientConn_Protocol(t *testing.T) {
 }
 
 func TestClientConn_State(t *testing.T) {
-	cc := &clientConn{
-		state: remote.Ready,
-	}
+	cc := &clientConn{}
+	cc.state.Store(int32(remote.Ready))
 	assert.Equal(t, remote.Ready, cc.State())
 }
 
 func TestClientConn_State_InitialIdle(t *testing.T) {
-	cc := &clientConn{
-		state: remote.Idle,
-	}
+	cc := &clientConn{}
+	cc.state.Store(int32(remote.Idle))
 	assert.Equal(t, remote.Idle, cc.State())
 }
 
@@ -101,17 +99,17 @@ func TestClientConn_State_InitialIdle(t *testing.T) {
 func TestClientConn_changeStateUnlock_CallbackFires(t *testing.T) {
 	var capturedState remote.ClientState
 	cc := &clientConn{
-		state: remote.Ready,
 		onStateChange: func(s remote.ClientState) {
 			capturedState = s
 		},
 	}
+	cc.state.Store(int32(remote.Ready))
 
 	cc.mu.Lock()
 	cc.changeStateUnlock(remote.TransientFailure, nil)
 	cc.mu.Unlock()
 
-	assert.Equal(t, remote.TransientFailure, cc.state)
+	assert.Equal(t, remote.TransientFailure, cc.State())
 	assert.Equal(t, remote.TransientFailure, capturedState.State)
 	assert.Nil(t, capturedState.ConnectionError)
 }
@@ -119,18 +117,18 @@ func TestClientConn_changeStateUnlock_CallbackFires(t *testing.T) {
 func TestClientConn_changeStateUnlock_CallbackFiresWithConnErr(t *testing.T) {
 	var capturedState remote.ClientState
 	cc := &clientConn{
-		state: remote.Ready,
 		onStateChange: func(s remote.ClientState) {
 			capturedState = s
 		},
 	}
+	cc.state.Store(int32(remote.Ready))
 
 	connErr := assert.AnError
 	cc.mu.Lock()
 	cc.changeStateUnlock(remote.TransientFailure, connErr)
 	cc.mu.Unlock()
 
-	assert.Equal(t, remote.TransientFailure, cc.state)
+	assert.Equal(t, remote.TransientFailure, cc.State())
 	assert.Equal(t, remote.TransientFailure, capturedState.State)
 	assert.ErrorIs(t, capturedState.ConnectionError, connErr)
 }
@@ -138,48 +136,48 @@ func TestClientConn_changeStateUnlock_CallbackFiresWithConnErr(t *testing.T) {
 func TestClientConn_changeStateUnlock_NoCallbackWhenSame(t *testing.T) {
 	called := false
 	cc := &clientConn{
-		state: remote.Ready,
 		onStateChange: func(s remote.ClientState) {
 			called = true
 		},
 	}
+	cc.state.Store(int32(remote.Ready))
 
 	cc.mu.Lock()
 	cc.changeStateUnlock(remote.Ready, nil)
 	cc.mu.Unlock()
 
-	assert.Equal(t, remote.Ready, cc.state)
+	assert.Equal(t, remote.Ready, cc.State())
 	assert.False(t, called, "callback should not fire for same state")
 }
 
 func TestClientConn_changeStateUnlock_NoCallbackOnShutdown(t *testing.T) {
 	called := false
 	cc := &clientConn{
-		state: remote.Ready,
 		onStateChange: func(s remote.ClientState) {
 			called = true
 		},
 	}
+	cc.state.Store(int32(remote.Ready))
 
 	cc.mu.Lock()
 	cc.changeStateUnlock(remote.Shutdown, nil)
 	cc.mu.Unlock()
 
-	assert.Equal(t, remote.Shutdown, cc.state)
+	assert.Equal(t, remote.Shutdown, cc.State())
 	assert.False(t, called, "callback should not fire for Shutdown")
 }
 
 func TestClientConn_changeStateUnlock_NoCallbackWhenNil(t *testing.T) {
 	cc := &clientConn{
-		state:         remote.Ready,
 		onStateChange: nil,
 	}
+	cc.state.Store(int32(remote.Ready))
 
 	cc.mu.Lock()
 	cc.changeStateUnlock(remote.TransientFailure, nil)
 	cc.mu.Unlock()
 
-	assert.Equal(t, remote.TransientFailure, cc.state)
+	assert.Equal(t, remote.TransientFailure, cc.State())
 	// No panic means success.
 }
 
@@ -188,13 +186,13 @@ func TestClientConn_changeStateUnlock_ConcurrentReads(t *testing.T) {
 	var mu sync.Mutex
 
 	cc := &clientConn{
-		state: remote.Idle,
 		onStateChange: func(s remote.ClientState) {
 			mu.Lock()
 			capturedStates = append(capturedStates, s.State)
 			mu.Unlock()
 		},
 	}
+	cc.state.Store(int32(remote.Idle))
 
 	// Simulate several state transitions.
 	transitions := []remote.State{remote.Connecting, remote.Ready, remote.TransientFailure}
@@ -393,10 +391,10 @@ func TestClientConn_Close_Normal(t *testing.T) {
 	require.NoError(t, err)
 
 	cc := &clientConn{
-		cfg:   cfg,
-		conn:  conn,
-		state: remote.Idle,
+		cfg:  cfg,
+		conn: conn,
 	}
+	cc.state.Store(int32(remote.Idle))
 	cc.ctx, cc.cancel = context.WithCancel(context.Background())
 
 	err = cc.Close()
@@ -416,10 +414,10 @@ func TestClientConn_Close_AlreadyClosed(t *testing.T) {
 	require.NoError(t, err)
 
 	cc := &clientConn{
-		cfg:   cfg,
-		conn:  conn,
-		state: remote.Shutdown,
+		cfg:  cfg,
+		conn: conn,
 	}
+	cc.state.Store(int32(remote.Shutdown))
 	cc.ctx, cc.cancel = context.WithCancel(context.Background())
 
 	err = cc.Close()
@@ -763,7 +761,6 @@ func TestClientConn_WatchConnectivity_ShutdownOnClose(t *testing.T) {
 	cc := &clientConn{
 		cfg:      cfg,
 		conn:     conn,
-		state:    remote.Idle,
 		endpoint: ep,
 		onStateChange: func(s remote.ClientState) {
 			mu.Lock()
@@ -771,6 +768,7 @@ func TestClientConn_WatchConnectivity_ShutdownOnClose(t *testing.T) {
 			mu.Unlock()
 		},
 	}
+	cc.state.Store(int32(remote.Idle))
 	cc.ctx, cc.cancel = context.WithCancel(context.Background())
 
 	// Start watching
@@ -785,7 +783,7 @@ func TestClientConn_WatchConnectivity_ShutdownOnClose(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Equal(t, remote.Shutdown, cc.state)
+	assert.Equal(t, remote.Shutdown, cc.State())
 }
 
 // ---------------------------------------------------------------------------

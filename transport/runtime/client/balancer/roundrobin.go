@@ -16,7 +16,6 @@
 package balancer
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -230,12 +229,12 @@ func (b *rrBalancer) Type() string {
 // buildPicker creates a new picker based on current ready clients
 // Must be called with at least a read lock held
 func (b *rrBalancer) buildPicker() *rrPicker {
-	picker := &rrPicker{endpoint: make([]remote.Client, 0, len(b.remotesClient))}
+	picker := &rrPicker{results: make([]pickResult, 0, len(b.remotesClient))}
 	for _, item := range b.remotesClient {
 		if item.state != remote.Ready {
 			continue
 		}
-		picker.endpoint = append(picker.endpoint, item.client)
+		picker.results = append(picker.results, pickResult{endpoint: item.client})
 	}
 	return picker
 }
@@ -346,8 +345,8 @@ func buildBuildError(buildErrs []string) error {
 }
 
 type rrPicker struct {
-	idx      int64 // accessed atomically, must be 64-bit aligned
-	endpoint []remote.Client
+	idx     atomic.Uint64
+	results []pickResult
 }
 
 type errPicker struct {
@@ -359,21 +358,15 @@ func (p *errPicker) Next(RPCInfo) (PickResult, error) {
 }
 
 // Next returns the next available remote client.
-func (r *rrPicker) Next(ri RPCInfo) (PickResult, error) {
-	endpoints := r.endpoint
-	if len(endpoints) == 0 {
+func (r *rrPicker) Next(_ RPCInfo) (PickResult, error) {
+	if len(r.results) == 0 {
 		return nil, ErrNoAvailableInstance
 	}
-	// Use atomic operations for thread-safe round-robin
-	idx := int(atomic.AddInt64(&r.idx, 1)-1) % len(r.endpoint)
-	res := &pickResult{endpoint: r.endpoint[idx], ctx: ri.Ctx}
-	return res, nil
+	idx := (r.idx.Add(1) - 1) % uint64(len(r.results))
+	return &r.results[idx], nil
 }
 
-type pickResult struct {
-	ctx      context.Context
-	endpoint remote.Client
-}
+type pickResult struct{ endpoint remote.Client }
 
 // RemoteClient returns the remote client for the picker.
 func (p *pickResult) RemoteClient() remote.Client {
@@ -381,15 +374,4 @@ func (p *pickResult) RemoteClient() remote.Client {
 }
 
 // Report reports the result of the picker.
-func (p *pickResult) Report(err error) {
-	if err != nil {
-		slog.Debug("rpc call failed",
-			slog.String("endpoint", p.endpoint.Protocol()),
-			slog.Any("error", err),
-		)
-		return
-	}
-	slog.Debug("rpc call succeeded",
-		slog.String("endpoint", p.endpoint.Protocol()),
-	)
-}
+func (*pickResult) Report(error) {}

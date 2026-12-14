@@ -486,8 +486,6 @@ func TestBuildHTTPRule_Errors(t *testing.T) {
 }
 
 func TestGenerateFiles_ExpandsSingletonRoute(t *testing.T) {
-	methodSets = make(map[string]int)
-
 	gen := newTestPlugin(t, &descriptorpb.FileDescriptorProto{
 		Name:    proto.String("test.proto"),
 		Package: proto.String("test"),
@@ -548,8 +546,6 @@ func TestGenerateFiles_ExpandsSingletonRoute(t *testing.T) {
 }
 
 func TestGenerateFiles_NamedBodyPatchIncludesQueryBeforePathPopulation(t *testing.T) {
-	methodSets = make(map[string]int)
-
 	gen := newTestPlugin(t, &descriptorpb.FileDescriptorProto{
 		Name:    proto.String("test.proto"),
 		Package: proto.String("test"),
@@ -635,8 +631,6 @@ func TestGenerateFiles_NamedBodyPatchIncludesQueryBeforePathPopulation(t *testin
 }
 
 func TestGenerateFiles_BodyStarSkipsQueryParsing(t *testing.T) {
-	methodSets = make(map[string]int)
-
 	gen := newTestPlugin(t, &descriptorpb.FileDescriptorProto{
 		Name:    proto.String("test.proto"),
 		Package: proto.String("test"),
@@ -698,8 +692,6 @@ func TestGenerateFiles_BodyStarSkipsQueryParsing(t *testing.T) {
 }
 
 func TestGenerateFiles_OmitsRestImportWhenHelpersAreUnused(t *testing.T) {
-	methodSets = make(map[string]int)
-
 	gen := newTestPlugin(t, &descriptorpb.FileDescriptorProto{
 		Name:    proto.String("test.proto"),
 		Package: proto.String("test"),
@@ -790,4 +782,54 @@ func generatedFileContent(t *testing.T, gen *protogen.Plugin, suffix string) str
 	}
 	t.Fatalf("generated file with suffix %q not found", suffix)
 	return ""
+}
+
+func TestGenerateFilesMethodNumbersAreServiceLocal(t *testing.T) {
+	file := &descriptorpb.FileDescriptorProto{
+		Name: proto.String("test.proto"), Package: proto.String("test"),
+		Options: &descriptorpb.FileOptions{GoPackage: proto.String("example.com/test;test")},
+		MessageType: []*descriptorpb.DescriptorProto{
+			{Name: proto.String("Request"), Field: []*descriptorpb.FieldDescriptorProto{
+				{
+					Name:   proto.String("name"),
+					Number: proto.Int32(1),
+					Type:   descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+				},
+			}}, {Name: proto.String("Response")},
+		},
+	}
+	for _, name := range []string{"First", "Second"} {
+		options := &descriptorpb.MethodOptions{}
+		proto.SetExtension(options, annotations.E_Http, &annotations.HttpRule{
+			Pattern: &annotations.HttpRule_Get{
+				Get: "/v1/{name=organizations/*/resources/*}",
+			},
+			AdditionalBindings: []*annotations.HttpRule{
+				{Pattern: &annotations.HttpRule_Get{Get: "/v2/{name}"}},
+			},
+		})
+		file.Service = append(file.Service, &descriptorpb.ServiceDescriptorProto{
+			Name: proto.String(name), Method: []*descriptorpb.MethodDescriptorProto{
+				{
+					Name: proto.String(
+						"Get",
+					),
+					InputType:  proto.String(".test.Request"),
+					OutputType: proto.String(".test.Response"),
+					Options:    options,
+				},
+			},
+		})
+	}
+	gen := newTestPlugin(t, file)
+	assert.NoError(t, generateFiles(gen, gen.Files[0]))
+	output := generatedFileContent(t, gen, "test_rest.pb.go")
+	for _, service := range []string{"First", "Second"} {
+		assert.Contains(t, output, "func local_handler_"+service+"_Get_0(")
+		assert.Contains(t, output, "func local_handler_"+service+"_Get_1(")
+		assert.NotContains(t, output, "func local_handler_"+service+"_Get_2(")
+	}
+	assert.Contains(t, output, `URLParam(r, "params1") == ""`)
+	assert.Contains(t, output, `URLParam(r, "params2") == ""`)
+	assert.Contains(t, output, `if r.URL.RawQuery != ""`)
 }

@@ -81,18 +81,6 @@ type {{$lrSvrName}}{{.Name}}Client struct {
 	{{$.Stream}}ClientStream
 }
 
-func (x *{{$lrSvrName}}{{.Name}}Client) Header() ({{$metadata}}MD, error) {
-	v, err := x.ClientStream.Header()
-	if err != nil {
-		return nil, err
-	}
-	return v, nil
-}
-
-func (x *{{$lrSvrName}}{{.Name}}Client) Trailer() {{$metadata}}MD {
-	return x.ClientStream.Trailer()
-}
-
 func (x *{{$lrSvrName}}{{.Name}}Client) Send(m *{{.Input}}) error {
 	return x.ClientStream.SendMsg(m)
 }
@@ -129,18 +117,6 @@ func (x *{{$lrSvrName}}{{.Name}}Client) CloseAndRecv() (*{{.Output}}, error) {
 	return m, nil
 }
 
-func (x *{{$lrSvrName}}{{.Name}}Client) Header() ({{$metadata}}MD, error) {
-	v, err := x.ClientStream.Header()
-	if err != nil {
-		return nil, err
-	}
-	return v, nil
-}
-
-func (x *{{$lrSvrName}}{{.Name}}Client) Trailer() {{$metadata}}MD {
-	return x.ClientStream.Trailer()
-}
-
 func (x *{{$lrSvrName}}{{.Name}}Client) Send(m *{{.Input}}) error {
 	return x.ClientStream.SendMsg(m)
 }
@@ -163,18 +139,6 @@ func (c *{{$lrSvrName}}Client) {{.Name}}(ctx {{$ctx}}, in *{{.Input}}) ({{$svrTy
 
 type {{$lrSvrName}}{{.Name}}Client struct {
 	{{$.Stream}}ClientStream
-}
-
-func (x *{{$lrSvrName}}{{.Name}}Client) Header() ({{$metadata}}MD, error) {
-	v, err := x.ClientStream.Header()
-	if err != nil {
-		return nil, err
-	}
-	return v, nil
-}
-
-func (x *{{$lrSvrName}}{{.Name}}Client) Trailer() {{$metadata}}MD {
-	return x.ClientStream.Trailer()
 }
 
 func (x *{{$lrSvrName}}{{.Name}}Client) Recv() (*{{.Output}}, error) {
@@ -208,22 +172,6 @@ type {{$lrSvrName}}{{.Name}}Server struct {
 	{{$.Stream}}ServerStream
 }
 
-func (x *{{$lrSvrName}}{{.Name}}Server) SetHeader(md {{$metadata}}MD) error {
-	return x.ServerStream.SetHeader(md)
-}
-
-func (x *{{$lrSvrName}}{{.Name}}Server) SendHeader(md {{$metadata}}MD) error {
-	return x.ServerStream.SendHeader(md)
-}
-
-func (x *{{$lrSvrName}}{{.Name}}Server) SetTrailer(md {{$metadata}}MD) {
-	x.ServerStream.SetTrailer(md)
-}
-
-func (x *{{$lrSvrName}}{{.Name}}Server) Context() {{$ctx}} {
-	return x.ServerStream.Context()
-}
-
 {{ if .ServerStream -}}
 func (x *{{$lrSvrName}}{{.Name}}Server) Send(m *{{.Output}}) error {
 	return x.ServerStream.SendMsg(m)
@@ -254,22 +202,6 @@ func _{{$svrType}}_{{.Name}}_Handler(srv interface{}, stream {{$.Stream}}ServerS
 
 type {{$lrSvrName}}{{.Name}}Server struct {
 	{{$.Stream}}ServerStream
-}
-
-func (x *{{$lrSvrName}}{{.Name}}Server) SetHeader(md {{$metadata}}MD) error {
-	return x.ServerStream.SetHeader(md)
-}
-
-func (x *{{$lrSvrName}}{{.Name}}Server) SendHeader(md {{$metadata}}MD) error {
-	return x.ServerStream.SendHeader(md)
-}
-
-func (x *{{$lrSvrName}}{{.Name}}Server) SetTrailer(md {{$metadata}}MD) {
-	x.ServerStream.SetTrailer(md)
-}
-
-func (x *{{$lrSvrName}}{{.Name}}Server) Context() {{$ctx}} {
-	return x.ServerStream.Context()
 }
 
 func (x *{{$lrSvrName}}{{.Name}}Server) Send(m *{{.Output}}) error {

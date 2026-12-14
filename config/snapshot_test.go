@@ -234,6 +234,27 @@ func TestSnapshotDecodeDoesNotAliasNestedTypedMapValues(t *testing.T) {
 	require.Equal(t, 1, original.Index["one"])
 }
 
+func TestSnapshotDecodeDoesNotAliasInterfaceValues(t *testing.T) {
+	snapshot := NewSnapshot(map[string]any{
+		"object": map[string]any{"value": "original"},
+		"list":   []any{"original"},
+	})
+	var decoded struct {
+		Object any
+		List   any
+	}
+	require.NoError(t, snapshot.Decode(&decoded))
+
+	decoded.Object.(map[string]any)["value"] = "decoded"
+	decoded.List.([]any)[0] = "decoded"
+	require.Equal(
+		t,
+		"original",
+		snapshot.Value().(map[string]any)["object"].(map[string]any)["value"],
+	)
+	require.Equal(t, "original", snapshot.Value().(map[string]any)["list"].([]any)[0])
+}
+
 func TestLookupAndSetPath(t *testing.T) {
 	root := map[string]any{
 		"app": map[string]any{

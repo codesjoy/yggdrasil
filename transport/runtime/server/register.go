@@ -84,7 +84,7 @@ func (s *server) register(sd *ServiceDesc, ss interface{}) {
 		return
 	}
 	s.servicesDesc[sd.ServiceName] = buildMethodInfoSet(sd)
-	s.services[sd.ServiceName] = newServiceInfo(sd, ss)
+	s.registerServiceInfo(sd, ss)
 	for _, svr := range s.servers {
 		registrar, ok := svr.(remote.ServiceInfoRegistrar)
 		if !ok {
@@ -104,7 +104,20 @@ func (s *server) register(sd *ServiceDesc, ss interface{}) {
 }
 
 func (s *server) registerServiceInfo(sd *ServiceDesc, ss interface{}) {
-	s.services[sd.ServiceName] = newServiceInfo(sd, ss)
+	info := newServiceInfo(sd, ss)
+	s.services[sd.ServiceName] = info
+	if s.routes == nil {
+		s.routes = make(map[string]methodRoute)
+	}
+	for name, desc := range info.Methods {
+		s.routes[sd.ServiceName+"/"+name] = methodRoute{service: info, unary: desc}
+	}
+	for name, desc := range info.Streams {
+		key := sd.ServiceName + "/" + name
+		if _, exists := s.routes[key]; !exists {
+			s.routes[key] = methodRoute{service: info, streaming: desc}
+		}
+	}
 }
 
 func (s *server) registerServiceDesc(desc *ServiceDesc) {

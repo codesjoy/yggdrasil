@@ -204,10 +204,12 @@ func (s *server) serverOptions() []ggrpc.ServerOption {
 		ggrpc.UnknownServiceHandler(func(_ interface{}, stream ggrpc.ServerStream) error {
 			return s.handleUnknown(stream)
 		}),
-		ggrpc.StatsHandler(newStatsHandlerBridge(s.statsHandler)),
 		ggrpc.MaxRecvMsgSize(s.opts.MaxReceiveMessageSize),
 		ggrpc.MaxSendMsgSize(s.opts.MaxSendMessageSize),
 		ggrpc.ConnectionTimeout(s.opts.ConnectionTimeout),
+	}
+	if bridge := newStatsHandlerBridge(s.statsHandler); bridge != nil {
+		opts = append(opts, ggrpc.StatsHandler(bridge))
 	}
 	if s.opts.creds != nil {
 		opts = append(opts, ggrpc.Creds(s.opts.creds))

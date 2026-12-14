@@ -18,6 +18,7 @@ package configtree
 import (
 	"fmt"
 	"reflect"
+	"sync"
 	"unsafe"
 )
 
@@ -33,7 +34,7 @@ func NormalizeValue(v any) any {
 		complex64, complex128:
 		return v
 	}
-	return newCloneState().normalize(reflect.ValueOf(v)).Interface()
+	return newCloneState().normalizeAny(v)
 }
 
 // NormalizeMap recursively normalizes nested values and returns a deep clone.
@@ -41,7 +42,7 @@ func NormalizeMap(src map[string]any) map[string]any {
 	if src == nil {
 		return map[string]any{}
 	}
-	return newCloneState().normalize(reflect.ValueOf(src)).Interface().(map[string]any)
+	return newCloneState().normalizeAny(src).(map[string]any)
 }
 
 type cloneKey struct {
@@ -56,8 +57,63 @@ type cloneState struct {
 	objects map[cloneKey]reflect.Value
 }
 
+var structCloneFields sync.Map // map[reflect.Type][]int
+
+func mutableFields(typ reflect.Type) []int {
+	if cached, ok := structCloneFields.Load(typ); ok {
+		return cached.([]int)
+	}
+	var fields []int
+	for index := range typ.NumField() {
+		if needsClone(typ.Field(index).Type) {
+			fields = append(fields, index)
+		}
+	}
+	cached, _ := structCloneFields.LoadOrStore(typ, fields)
+	return cached.([]int)
+}
+
+func needsClone(typ reflect.Type) bool {
+	switch typ.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface:
+		return true
+	case reflect.Struct:
+		return len(mutableFields(typ)) > 0
+	case reflect.Array:
+		return needsClone(typ.Elem())
+	default:
+		return false
+	}
+}
+
 func newCloneState() *cloneState {
 	return &cloneState{objects: make(map[cloneKey]reflect.Value)}
+}
+
+func (s *cloneState) normalizeAny(v any) any {
+	switch v.(type) {
+	case nil,
+		bool,
+		string,
+		int,
+		int8,
+		int16,
+		int32,
+		int64,
+		uint,
+		uint8,
+		uint16,
+		uint32,
+		uint64,
+		uintptr,
+		float32,
+		float64,
+		complex64,
+		complex128:
+		return v
+	default:
+		return s.normalize(reflect.ValueOf(v)).Interface()
+	}
 }
 
 func (s *cloneState) normalize(value reflect.Value) reflect.Value {
@@ -115,6 +171,24 @@ func (s *cloneState) normalizeMap(value reflect.Value) reflect.Value {
 	if cloned, ok := s.objects[key]; ok {
 		return cloned
 	}
+	if src, ok := value.Interface().(map[string]any); ok {
+		out := make(map[string]any, len(src))
+		result := reflect.ValueOf(out)
+		s.objects[key] = result
+		for k, v := range src {
+			out[k] = s.normalizeAny(v)
+		}
+		return result
+	}
+	if src, ok := value.Interface().(map[string]string); ok {
+		out := make(map[string]string, len(src))
+		result := reflect.ValueOf(out)
+		s.objects[key] = result
+		for k, v := range src {
+			out[k] = v
+		}
+		return result
+	}
 	outType := value.Type()
 	if value.Type() == reflect.TypeOf(map[any]any{}) {
 		outType = reflect.TypeOf(map[string]any{})
@@ -123,7 +197,7 @@ func (s *cloneState) normalizeMap(value reflect.Value) reflect.Value {
 	s.objects[key] = out
 	iter := value.MapRange()
 	for iter.Next() {
-		if value.Type() == reflect.TypeOf(map[any]any{}) {
+		if outType != value.Type() {
 			out.SetMapIndex(
 				reflect.ValueOf(fmt.Sprintf("%v", iter.Key().Interface())),
 				s.normalize(iter.Value()),
@@ -146,6 +220,21 @@ func (s *cloneState) normalizeSlice(value reflect.Value) reflect.Value {
 	if cloned, ok := s.objects[key]; ok {
 		return cloned
 	}
+	if src, ok := value.Interface().([]any); ok {
+		out := make([]any, len(src))
+		result := reflect.ValueOf(out)
+		s.objects[key] = result
+		for i, v := range src {
+			out[i] = s.normalizeAny(v)
+		}
+		return result
+	}
+	if !needsClone(value.Type().Elem()) {
+		out := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+		s.objects[key] = out
+		reflect.Copy(out, value)
+		return out
+	}
 	out := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
 	s.objects[key] = out
 	for index := 0; index < value.Len(); index++ {
@@ -155,6 +244,9 @@ func (s *cloneState) normalizeSlice(value reflect.Value) reflect.Value {
 }
 
 func (s *cloneState) normalizeArray(value reflect.Value) reflect.Value {
+	if !needsClone(value.Type().Elem()) {
+		return value
+	}
 	out := reflect.New(value.Type()).Elem()
 	for index := 0; index < value.Len(); index++ {
 		out.Index(index).Set(s.normalize(value.Index(index)))
@@ -163,12 +255,14 @@ func (s *cloneState) normalizeArray(value reflect.Value) reflect.Value {
 }
 
 func (s *cloneState) normalizeStruct(value reflect.Value) reflect.Value {
+	fields := mutableFields(value.Type())
+	if len(fields) == 0 {
+		return value
+	}
 	out := reflect.New(value.Type()).Elem()
-	source := reflect.New(value.Type()).Elem()
-	source.Set(value)
-	out.Set(source)
-	for index := 0; index < value.NumField(); index++ {
-		sourceField := writableField(source.Field(index))
+	out.Set(value)
+	for _, index := range fields {
+		sourceField := writableField(out.Field(index))
 		writableField(out.Field(index)).Set(s.normalize(sourceField))
 	}
 	return out

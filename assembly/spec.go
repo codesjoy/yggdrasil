@@ -227,7 +227,11 @@ func Explain(spec *Spec) ([]byte, error) {
 
 // Hash computes one stable SHA-256 hash over the canonical Spec.
 func Hash(spec *Spec) (string, error) {
-	data, err := json.Marshal(toCanonicalSpec(spec))
+	return hashCanonicalSpec(toCanonicalSpec(spec))
+}
+
+func hashCanonicalSpec(spec canonicalSpec) (string, error) {
+	data, err := json.Marshal(spec)
 	if err != nil {
 		return "", err
 	}
@@ -240,7 +244,7 @@ func Diff(oldSpec, newSpec *Spec) (*SpecDiff, error) {
 	oldCanonical := toCanonicalSpec(oldSpec)
 	newCanonical := toCanonicalSpec(newSpec)
 	diff := buildSpecDiff(oldCanonical, newCanonical)
-	if err := validateSpecDiff(oldSpec, newSpec, diff); err != nil {
+	if err := validateCanonicalSpecDiff(oldCanonical, newCanonical, diff); err != nil {
 		return nil, err
 	}
 	return diff, nil
@@ -412,15 +416,16 @@ func specDiffHasChanges(diff *SpecDiff) bool {
 		len(diff.Conflicts) > 0
 }
 
-func validateSpecDiff(oldSpec, newSpec *Spec, diff *SpecDiff) error {
-	oldHash, err := Hash(oldSpec)
+func validateCanonicalSpecDiff(oldSpec, newSpec canonicalSpec, diff *SpecDiff) error {
+	oldHash, err := hashCanonicalSpec(oldSpec)
 	if err != nil {
 		return err
 	}
-	newHash, err := Hash(newSpec)
+	newHash, err := hashCanonicalSpec(newSpec)
 	if err != nil {
 		return err
 	}
+
 	if oldHash == newHash && diff.HasChanges {
 		return NewError(
 			ErrPlanDiffInconsistent,

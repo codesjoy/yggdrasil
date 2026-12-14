@@ -15,13 +15,16 @@
 package governor
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -29,6 +32,7 @@ import (
 
 	"github.com/codesjoy/yggdrasil/v3/config"
 	"github.com/codesjoy/yggdrasil/v3/config/source/memory"
+	"github.com/codesjoy/yggdrasil/v3/internal/configtree"
 )
 
 // HandleFunc registers a new route with this governor instance.
@@ -100,10 +104,12 @@ func (s *Server) routesHandle(resp http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	routes := append([]string(nil), s.routes...)
 	s.mu.Unlock()
+	resp.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(resp).Encode(routes)
 }
 
 func respErr(w http.ResponseWriter, code int, err error) {
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	data, _ := json.Marshal(&ErrResponse{
 		Code: code,
@@ -113,6 +119,7 @@ func respErr(w http.ResponseWriter, code int, err error) {
 }
 
 func respSuccess(w http.ResponseWriter, r *http.Request, data interface{}) {
+	w.Header().Set("Content-Type", "application/json")
 	encoder := json.NewEncoder(w)
 	if r.URL.Query().Get("pretty") == "true" {
 		encoder.SetIndent("", "    ")
@@ -155,7 +162,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 		respSuccess(w, r, json.RawMessage([]byte("{}")))
 		return
 	}
-	redacted, err := redactConfig(s.manager.Bytes(), s.cfg.RedactPaths)
+	redacted, err := redactSnapshot(s.manager.Snapshot().Value(), s.cfg.RedactPaths)
 	if err != nil {
 		respErr(w, http.StatusInternalServerError, errors.New("encode redacted configuration"))
 		return
@@ -188,17 +195,22 @@ func (s *Server) newBuildInfoHandle(info *debug.BuildInfo) http.HandlerFunc {
 func (s *Server) applyConfigPatch(paths [][]string, values []any) error {
 	s.configPatchMu.Lock()
 	defer s.configPatchMu.Unlock()
-	for i := range paths {
-		setNestedValue(s.configPatchData, paths[i], values[i])
-	}
 	if s.manager == nil {
 		return errors.New("config manager is not configured")
 	}
-	return s.manager.LoadLayer(
+	candidate := configtree.NormalizeMap(s.configPatchData)
+	for i := range paths {
+		setNestedValue(candidate, paths[i], values[i])
+	}
+	if err := s.manager.LoadLayer(
 		"governor.config_patch",
 		config.PriorityOverride,
-		memory.NewSource("governor.config_patch", s.configPatchData),
-	)
+		memory.NewSource("governor.config_patch", candidate),
+	); err != nil {
+		return err
+	}
+	s.configPatchData = candidate
+	return nil
 }
 
 func validateConfigPatchRequest(paths [][]string, values []any) error {
@@ -270,10 +282,8 @@ func (s *Server) authorize(r *http.Request) bool {
 }
 
 func secureEqual(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+	aHash, bHash := sha256.Sum256([]byte(a)), sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(aHash[:], bHash[:]) == 1
 }
 
 const redactedValue = "[REDACTED]"
@@ -469,4 +479,81 @@ func redactURLPasswordFallback(value string) string {
 		return value
 	}
 	return value[:authorityStart+colon+1] + redactedValue + value[authorityStart+at:]
+}
+
+func redactSnapshot(value any, paths []string) (any, error) {
+	out, plain, err := redactJSONTree(value, make(map[uintptr]bool))
+	if err != nil {
+		return nil, err
+	}
+	if !plain {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		return redactConfig(raw, paths)
+	}
+	for _, path := range paths {
+		redactConfigPath(out, splitRedactPath(path))
+	}
+	return out, nil
+}
+
+// Typed containers and custom marshalers use the JSON serialization fallback.
+func redactJSONTree(value any, visiting map[uintptr]bool) (any, bool, error) {
+	switch v := value.(type) {
+	case nil, bool, string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		if text, ok := v.(string); ok {
+			return redactURLPassword(text), true, nil
+		}
+		return v, true, nil
+	case float32:
+		return v, !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0), nil
+	case float64:
+		return v, !math.IsNaN(v) && !math.IsInf(v, 0), nil
+	case map[string]any:
+		if v == nil {
+			return v, true, nil
+		}
+		id := reflect.ValueOf(v).Pointer()
+		if visiting[id] {
+			return nil, false, errors.New("cyclic configuration")
+		}
+		visiting[id] = true
+		defer delete(visiting, id)
+		out := make(map[string]any, len(v))
+		for key, child := range v {
+			// Visit sensitive values too so invalid trees keep their serialization error.
+			next, plain, err := redactJSONTree(child, visiting)
+			if err != nil || !plain {
+				return nil, plain, err
+			}
+			if isSensitiveConfigKey(key) {
+				next = redactedValue
+			}
+			out[key] = next
+		}
+		return out, true, nil
+	case []any:
+		if len(v) == 0 {
+			return v, true, nil
+		}
+		id := reflect.ValueOf(v).Pointer()
+		if visiting[id] {
+			return nil, false, errors.New("cyclic configuration")
+		}
+		visiting[id] = true
+		defer delete(visiting, id)
+		out := make([]any, len(v))
+		for i, child := range v {
+			next, plain, err := redactJSONTree(child, visiting)
+			if err != nil || !plain {
+				return nil, plain, err
+			}
+			out[i] = next
+		}
+		return out, true, nil
+	default:
+		return nil, false, nil
+	}
 }

@@ -15,6 +15,8 @@
 package otel
 
 import (
+	"sync"
+
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
@@ -36,15 +38,21 @@ func ConfigureDefaultPropagator() {
 // TracerProviderBuilder is a function that returns a TracerProvider.
 type TracerProviderBuilder func(name string) trace.TracerProvider
 
+var tracerBuildersMu sync.RWMutex
+
 var tracerBuilders = make(map[string]TracerProviderBuilder)
 
 // RegisterTracerProviderBuilder registers a TracerProviderBuilder.
 func RegisterTracerProviderBuilder(name string, constructor TracerProviderBuilder) {
+	tracerBuildersMu.Lock()
+	defer tracerBuildersMu.Unlock()
 	tracerBuilders[name] = constructor
 }
 
 // ConfigureTracerProviderBuilders replaces all tracer provider builders in one shot.
 func ConfigureTracerProviderBuilders(builders map[string]TracerProviderBuilder) {
+	tracerBuildersMu.Lock()
+	defer tracerBuildersMu.Unlock()
 	tracerBuilders = make(map[string]TracerProviderBuilder, len(builders))
 	for name, constructor := range builders {
 		tracerBuilders[name] = constructor
@@ -53,6 +61,8 @@ func ConfigureTracerProviderBuilders(builders map[string]TracerProviderBuilder) 
 
 // GetTracerProviderBuilder returns a TracerProviderBuilder.
 func GetTracerProviderBuilder(name string) (TracerProviderBuilder, bool) {
+	tracerBuildersMu.RLock()
+	defer tracerBuildersMu.RUnlock()
 	constructor, ok := tracerBuilders[name]
 	return constructor, ok
 }

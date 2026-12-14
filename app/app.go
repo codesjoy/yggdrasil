@@ -79,6 +79,8 @@ type App struct {
 	state                  lifecycleState
 	lifecycleOptsInstalled bool
 	stopping               atomic.Bool
+	clientBuildMu          sync.Mutex
+	clientBuilds           sync.WaitGroup
 
 	opts *options
 
@@ -111,6 +113,8 @@ type App struct {
 	runtimeMu                  sync.RWMutex
 	planMu                     sync.RWMutex
 	runtimeSnapshot            *Snapshot
+	runtimePublished           atomic.Pointer[Snapshot]
+	stableInputSnapshot        config.Snapshot
 	foundationSnapshot         *Snapshot
 	preparedFoundationSnapshot *Snapshot
 	tracerShutdown             func(context.Context) error
@@ -238,8 +242,15 @@ func (a *App) stopConfigWatch() {
 	}
 }
 
-func (a *App) beginStop(ctx context.Context) error {
+func (a *App) stopClientBuilds() {
+	a.clientBuildMu.Lock()
 	a.stopping.Store(true)
+	a.clientBuildMu.Unlock()
+	a.clientBuilds.Wait()
+}
+
+func (a *App) beginStop(ctx context.Context) error {
+	a.stopClientBuilds()
 	a.stopConfigWatch()
 	a.reloadMu.Lock()
 	a.reloadMu.Unlock() //nolint:staticcheck // barrier for an in-flight reload.
@@ -269,6 +280,7 @@ func (a *App) stopResources(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	a.stopOnce.Do(func() {
+		a.stopClientBuilds()
 		var err error
 		err = errors.Join(err, a.lifecycle.Stop(ctx))
 		err = errors.Join(err, a.shutdownRuntimeAdapters(ctx))
@@ -369,9 +381,19 @@ func (a *App) NewClient(ctx context.Context, name string) (client.Client, error)
 		a.mu.Unlock()
 		return nil, err
 	}
+	a.clientBuildMu.Lock()
+	if a.stopping.Load() {
+		a.clientBuildMu.Unlock()
+		a.mu.Unlock()
+		return nil, errRestartUnsupported
+	}
+	a.clientBuilds.Add(1)
+	snapshot := a.currentRuntimeSnapshot()
+	a.clientBuildMu.Unlock()
 	a.mu.Unlock()
+	defer a.clientBuilds.Done()
 
-	cli, err := client.New(ctx, name, a.currentRuntimeSnapshot())
+	cli, err := client.New(ctx, name, snapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -450,6 +472,8 @@ func (a *App) preparePlanLocked(ctx context.Context) error {
 		return wrapAssemblyStageError("prepare", err)
 	}
 	a.lastPlanResult = planResult
+	a.stableInputSnapshot = a.opts.configManager.Snapshot()
+	a.opts.resolvedSettings = planResult.EffectiveResolved
 	a.planMu.Lock()
 	a.stablePlanResult = planResult
 	a.planMu.Unlock()
@@ -467,9 +491,6 @@ func (a *App) preparePlanLocked(ctx context.Context) error {
 
 func (a *App) prepareServicesLocked() error {
 	if err := validateStartupWithLogger(a.opts, a.runtimeLogger()); err != nil {
-		return wrapAssemblyStageError("prepare", err)
-	}
-	if err := a.applyRuntimeAdapters(a.currentRuntimeSnapshot()); err != nil {
 		return wrapAssemblyStageError("prepare", err)
 	}
 	if err := initGovernor(a.opts); err != nil {

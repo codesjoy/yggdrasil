@@ -173,3 +173,64 @@ func TestWatchSuccessAndCloseIdempotent(t *testing.T) {
 	require.NoError(t, src.Close())
 	require.NoError(t, src.Close())
 }
+
+func TestWatchIgnoresChmodAndClosesDuringReplacement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("value: original"), 0o600))
+	f := &file{
+		path:   path,
+		parser: yaml.Unmarshal,
+		exit:   make(chan bool),
+		fw:     &fsnotify.Watcher{Events: make(chan fsnotify.Event, 2), Errors: make(chan error)},
+	}
+	f.fw.Events <- fsnotify.Event{Name: path, Op: fsnotify.Chmod}
+	f.fw.Events <- fsnotify.Event{Name: path, Op: fsnotify.Write}
+	data, err := f.watch()
+	require.NoError(t, err)
+	require.NotNil(t, data)
+	require.Empty(t, f.fw.Events)
+
+	src := NewSource(path, true).(*file)
+	changes, err := src.Watch()
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, src.Close())
+	select {
+	case _, ok := <-changes:
+		require.False(t, ok)
+	case <-time.After(3 * time.Second):
+		t.Fatal("close did not interrupt replacement wait")
+	}
+}
+
+func TestWatchReattachesAfterAtomicReplacement(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("value: original"), 0o600))
+	src := NewSource(path, true).(*file)
+	changes, err := src.Watch()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, src.Close()) })
+	replacement := filepath.Join(dir, "replacement.yaml")
+	require.NoError(t, os.WriteFile(replacement, []byte("value: replacement"), 0o600))
+	require.NoError(t, os.Rename(replacement, path))
+	waitFor := func(want string) {
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case data := <-changes:
+				require.NotNil(t, data)
+				var values map[string]any
+				require.NoError(t, data.Unmarshal(&values))
+				if values["value"] == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("no update for %s", want)
+			}
+		}
+	}
+	waitFor("replacement")
+	require.NoError(t, os.WriteFile(path, []byte("value: after"), 0o600))
+	waitFor("after")
+}

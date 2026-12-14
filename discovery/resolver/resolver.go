@@ -18,7 +18,10 @@ package resolver
 import (
 	"errors"
 	"fmt"
+	"io"
 	"sync"
+
+	"github.com/codesjoy/yggdrasil/v3/internal/configtree"
 )
 
 // BaseEndpoint is the base endpoint.
@@ -145,10 +148,12 @@ type Spec struct {
 }
 
 var (
-	resolver  = map[string]Resolver{}
-	providers = map[string]Provider{}
-	mu        sync.RWMutex
-	specs     = map[string]Spec{}
+	resolver   = map[string]Resolver{}
+	providers  = map[string]Provider{}
+	mu         sync.RWMutex
+	specs      = map[string]Spec{}
+	generation uint64
+	building   = map[string]*resolverBuild{}
 )
 
 // ConfigureProviders replaces all resolver providers.
@@ -170,6 +175,8 @@ func ConfigureProviders(next []Provider) error {
 	mu.Lock()
 	providers = target
 	resolver = map[string]Resolver{}
+	generation++
+	building = map[string]*resolverBuild{}
 	mu.Unlock()
 	return nil
 }
@@ -188,51 +195,97 @@ func Configure(next map[string]Spec) {
 	if next == nil {
 		next = map[string]Spec{}
 	}
-	specs = next
+	specs = make(map[string]Spec, len(next))
+	for name, spec := range next {
+		spec.Config = cloneConfig(spec.Config)
+		specs[name] = spec
+	}
 	resolver = map[string]Resolver{}
+	generation++
+	building = map[string]*resolverBuild{}
 }
 
 // CurrentSpec returns the configured resolver spec by name.
 func CurrentSpec(name string) Spec {
 	mu.RLock()
 	defer mu.RUnlock()
-	return specs[name]
+	out := specs[name]
+	out.Config = cloneConfig(out.Config)
+	return out
 }
 
-// Get returns the resolver by name.
+type resolverBuild struct {
+	done       chan struct{}
+	generation uint64
+	value      Resolver
+	err        error
+}
+
+// Get returns the configured resolver with the given name.
 func Get(name string) (Resolver, error) {
-	mu.RLock()
-	if r, ok := resolver[name]; ok {
-		mu.RUnlock()
-		return r, nil
-	}
-	mu.RUnlock()
-	mu.Lock()
-	defer mu.Unlock()
-	if r, ok := resolver[name]; ok {
-		return r, nil
-	}
-	spec := specs[name]
-	typeName := spec.Type
-
-	// Handle "default" resolver without configuration
-	if typeName == "" {
-		if name == DefaultResolverName {
-			// Return nil to indicate no dynamic resolver (use static endpoints)
-			return nil, nil
+	for {
+		mu.Lock()
+		if value, ok := resolver[name]; ok {
+			mu.Unlock()
+			return value, nil
 		}
-		return nil, fmt.Errorf("not found resolver type, name: %s", name)
+		if pending := building[name]; pending != nil {
+			mu.Unlock()
+			<-pending.done
+			mu.RLock()
+			current := generation == pending.generation
+			mu.RUnlock()
+			if current {
+				return pending.value, pending.err
+			}
+			continue
+		}
+		spec := specs[name]
+		if spec.Type == "" {
+			mu.Unlock()
+			if name == DefaultResolverName {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("not found resolver type, name: %s", name)
+		}
+		p := providers[spec.Type]
+		if p == nil {
+			mu.Unlock()
+			return nil, fmt.Errorf("not found resolver provider, type: %s", spec.Type)
+		}
+		pending := &resolverBuild{done: make(chan struct{}), generation: generation}
+		building[name] = pending
+		mu.Unlock()
+		value, err := p.New(name)
+		if err != nil {
+			if closer, ok := value.(io.Closer); ok {
+				_ = closer.Close()
+			}
+			value = nil
+		}
+		mu.Lock()
+		current := generation == pending.generation
+		if current {
+			pending.value, pending.err = value, err
+			if err == nil {
+				resolver[name] = value
+			}
+			delete(building, name)
+		}
+		close(pending.done)
+		mu.Unlock()
+		if current {
+			return value, err
+		}
+		if closer, ok := value.(io.Closer); ok {
+			_ = closer.Close()
+		}
 	}
+}
 
-	p, ok := providers[typeName]
-	if !ok {
-		return nil, fmt.Errorf("not found resolver provider, type: %s", typeName)
+func cloneConfig(value map[string]any) map[string]any {
+	if value == nil {
+		return nil
 	}
-	r, err := p.New(name)
-	if err != nil {
-		return nil, err
-	}
-	// Cache the resolver for future use
-	resolver[name] = r
-	return r, nil
+	return configtree.NormalizeMap(value)
 }

@@ -16,11 +16,14 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
@@ -43,6 +46,7 @@ import (
 	xotel "github.com/codesjoy/yggdrasil/v3/observability/otel"
 	"github.com/codesjoy/yggdrasil/v3/observability/stats"
 	remote "github.com/codesjoy/yggdrasil/v3/transport"
+	"github.com/codesjoy/yggdrasil/v3/transport/runtime/client/balancer"
 )
 
 func TestAppNewClientUsesAppScopedRuntimeInsteadOfGlobalStores(t *testing.T) {
@@ -440,6 +444,7 @@ func TestRollbackRuntimeAdaptersRestoresOldProviders(t *testing.T) {
 			return nil
 		},
 	}
+	app.setRuntimeSnapshot(oldSnapshot)
 	prepared := &preparedRuntimeAdapters{
 		snapshot: newSnapshot,
 		tracerShutdown: func(context.Context) error {
@@ -837,4 +842,72 @@ func TestRuntimeSnapshotTransportProvidersBuildClientsAndServersFromExplicitBuil
 		require.Equal(t, protocol, client.Protocol())
 		require.NoError(t, client.Close())
 	}
+}
+
+func TestNewClientConcurrentWithStop(t *testing.T) {
+	a, _ := newInitializedAppWithConfig(t, "client-stop", minimalV3Config("grpc"))
+	t.Cleanup(func() { _ = a.Stop(context.Background()) })
+	start := make(chan struct{})
+	results := make(chan error, 16)
+	var workers sync.WaitGroup
+	for range 16 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-start
+			cli, err := a.NewClient(context.Background(), "svc")
+			if err == nil {
+				err = cli.Close()
+			}
+			results <- err
+		}()
+	}
+	close(start)
+	require.NoError(t, a.Stop(context.Background()))
+	workers.Wait()
+	close(results)
+	for err := range results {
+		if err != nil {
+			require.ErrorIs(t, err, errRestartUnsupported)
+		}
+	}
+	_, err := a.NewClient(context.Background(), "svc")
+	require.ErrorIs(t, err, errRestartUnsupported)
+}
+
+func TestStopWaitsForClientConstructionBeforeClosingProviders(t *testing.T) {
+	a, _ := newInitializedAppWithConfig(t, "blocked-client-stop", minimalV3Config("grpc"))
+	t.Cleanup(func() { _ = a.Stop(context.Background()) })
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	buildErr := errors.New("synthetic builder error")
+	candidate := a.currentRuntimeSnapshot().Copy()
+	candidate.BalancerProviders[balancer.DefaultBalancerType] = balancer.NewProvider(
+		balancer.DefaultBalancerType,
+		func(string, string, balancer.Client) (balancer.Balancer, error) {
+			close(entered)
+			<-release
+			return nil, buildErr
+		},
+	)
+	a.setRuntimeSnapshot(candidate)
+	clientDone := make(chan error, 1)
+	go func() { _, err := a.NewClient(context.Background(), "svc"); clientDone <- err }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("client builder did not start")
+	}
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- a.Stop(context.Background()) }()
+	select {
+	case err := <-stopDone:
+		t.Fatalf("Stop closed resources during client construction: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	unblock()
+	require.ErrorIs(t, <-clientDone, buildErr)
+	require.NoError(t, <-stopDone)
 }

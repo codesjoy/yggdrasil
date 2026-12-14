@@ -222,10 +222,10 @@ tasks:
         cmd: '"{{.TOOL_DIR}}/shfmt{{exeExt}}" -d "{{.ITEM}}"'
 
   proto:generate:
-    desc: Regenerate the example error-handling protobuf code (requires buf)
+    desc: Regenerate all example protobuf code (requires buf)
     dir: examples
     cmds:
-      - 'buf generate --path proto/error-handling/reason.proto --path proto/error-handling/service.proto'
+      - 'buf generate'
 
   # ---------------------------------------------------------------- hooks ----
 

@@ -55,7 +55,8 @@ func TestServeHTTP_TagRPCCanReadIncomingMetadata(t *testing.T) {
 	called := false
 
 	s := &server{
-		opts: &ServerConfig{},
+		opts:      &ServerConfig{},
+		emitStats: true,
 		statsHandler: &tagRPCSpyHandler{
 			onTagRPC: func(ctx context.Context, info stats.RPCTagInfo) context.Context {
 				called = true

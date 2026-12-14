@@ -30,6 +30,8 @@ type mockHandler struct {
 	handleChanCalled bool
 }
 
+type uncomparableHandler []int
+
 func (m *mockHandler) TagRPC(ctx context.Context, _ RPCTagInfo) context.Context {
 	m.tagRPCCalled = true
 	return ctx
@@ -46,6 +48,26 @@ func (m *mockHandler) TagChannel(ctx context.Context, _ ChanTagInfo) context.Con
 
 func (m *mockHandler) HandleChannel(context.Context, ChanStats) {
 	m.handleChanCalled = true
+}
+
+func (uncomparableHandler) TagRPC(ctx context.Context, _ RPCTagInfo) context.Context {
+	return ctx
+}
+
+func (uncomparableHandler) HandleRPC(context.Context, RPCStats) {}
+
+func (uncomparableHandler) TagChannel(ctx context.Context, _ ChanTagInfo) context.Context {
+	return ctx
+}
+
+func (uncomparableHandler) HandleChannel(context.Context, ChanStats) {}
+
+func TestIsNoOpHandler(t *testing.T) {
+	assert.True(t, IsNoOpHandler(nil))
+	assert.True(t, IsNoOpHandler(NoOpHandler))
+	assert.False(t, IsNoOpHandler(&mockHandler{}))
+	assert.False(t, IsNoOpHandler(&handlerChain{handlers: []Handler{NoOpHandler}}))
+	assert.False(t, IsNoOpHandler(uncomparableHandler{1}))
 }
 
 // TestRegisterHandlerBuilder tests RegisterHandlerBuilder function
@@ -470,4 +492,22 @@ func TestChanTagInfoInterface(t *testing.T) {
 		assert.Equal(t, "localhost:8080", info.GetLocalEndpoint())
 		assert.Equal(t, "https", info.GetProtocol())
 	})
+}
+
+func TestConcurrentConfigureAndGet(t *testing.T) {
+	defer Configure(Settings{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				Configure(Settings{})
+				ConfigureHandlerBuilders(nil)
+				GetServerHandler()
+				GetClientHandler()
+			}
+		}()
+	}
+	wg.Wait()
 }

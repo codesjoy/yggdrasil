@@ -21,7 +21,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
+
+	"github.com/codesjoy/yggdrasil/v3/internal/configtree"
 )
 
 const (
@@ -106,6 +109,8 @@ var (
 	mu         sync.RWMutex
 	defaultReg Registry
 	specV      Spec
+	generation uint64
+	building   *registryBuild
 )
 
 // ConfigureProviders replaces all registry providers.
@@ -127,6 +132,8 @@ func ConfigureProviders(next []Provider) error {
 	mu.Lock()
 	providers = target
 	defaultReg = nil
+	generation++
+	building = nil
 	mu.Unlock()
 	return nil
 }
@@ -146,49 +153,99 @@ func New(typeName string, cfg map[string]any) (Registry, error) {
 	if !ok {
 		return nil, fmt.Errorf("not found registry provider, type: %s", typeName)
 	}
-	return p.New(cfg)
+	return p.New(cloneConfig(cfg))
 }
 
 // Configure installs the default registry spec resolved by the assembly layer.
 func Configure(spec Spec) {
 	mu.Lock()
 	defer mu.Unlock()
+	spec.Config = cloneConfig(spec.Config)
 	specV = spec
 	defaultReg = nil
+	generation++
+	building = nil
 }
 
 // CurrentSpec returns the currently configured default registry spec.
 func CurrentSpec() Spec {
 	mu.RLock()
 	defer mu.RUnlock()
-	return specV
+	out := specV
+	out.Config = cloneConfig(out.Config)
+	return out
+}
+
+type registryBuild struct {
+	done       chan struct{}
+	generation uint64
+	value      Registry
+	err        error
 }
 
 // Get returns the default registry defined by yggdrasil.discovery.registry.
 func Get() (Registry, error) {
-	mu.RLock()
-	if defaultReg != nil {
-		r := defaultReg
-		mu.RUnlock()
-		return r, nil
+	for {
+		mu.Lock()
+		if defaultReg != nil {
+			out := defaultReg
+			mu.Unlock()
+			return out, nil
+		}
+		if pending := building; pending != nil {
+			mu.Unlock()
+			<-pending.done
+			mu.RLock()
+			current := generation == pending.generation
+			mu.RUnlock()
+			if current {
+				return pending.value, pending.err
+			}
+			continue
+		}
+		spec := specV
+		if spec.Type == "" {
+			mu.Unlock()
+			return nil, fmt.Errorf("not found registry type")
+		}
+		p := providers[spec.Type]
+		if p == nil {
+			mu.Unlock()
+			return nil, fmt.Errorf("not found registry provider, type: %s", spec.Type)
+		}
+		pending := &registryBuild{done: make(chan struct{}), generation: generation}
+		building = pending
+		mu.Unlock()
+		value, err := p.New(cloneConfig(spec.Config))
+		if err != nil {
+			if closer, ok := value.(io.Closer); ok {
+				_ = closer.Close()
+			}
+			value = nil
+		}
+		mu.Lock()
+		current := generation == pending.generation
+		if current {
+			pending.value, pending.err = value, err
+			if err == nil {
+				defaultReg = value
+			}
+			building = nil
+		}
+		close(pending.done)
+		mu.Unlock()
+		if current {
+			return value, err
+		}
+		if closer, ok := value.(io.Closer); ok {
+			_ = closer.Close()
+		}
 	}
-	mu.RUnlock()
+}
 
-	spec := CurrentSpec()
-	typeName := spec.Type
-	if typeName == "" {
-		return nil, fmt.Errorf("not found registry type")
+func cloneConfig(value map[string]any) map[string]any {
+	if value == nil {
+		return nil
 	}
-	r, err := New(typeName, spec.Config)
-	if err != nil {
-		return nil, err
-	}
-
-	mu.Lock()
-	if defaultReg == nil {
-		defaultReg = r
-	}
-	out := defaultReg
-	mu.Unlock()
-	return out, nil
+	return configtree.NormalizeMap(value)
 }

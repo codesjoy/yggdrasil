@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 )
 
 var envPlaceholderRegexp = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -39,7 +40,7 @@ func ExpandEnvPlaceholders(scope string, data []byte) ([]byte, error) {
 			return match
 		}
 
-		name := envPlaceholderRegexp.FindStringSubmatch(match)[1]
+		name := match[2 : len(match)-1]
 		value, ok := os.LookupEnv(name)
 		if !ok {
 			missing = name
@@ -62,6 +63,9 @@ func ExpandEnvPlaceholders(scope string, data []byte) ([]byte, error) {
 func ExpandEnvPlaceholdersInValue(scope string, value any) (any, error) {
 	switch item := value.(type) {
 	case string:
+		if !strings.Contains(item, "${") {
+			return item, nil
+		}
 		b, err := ExpandEnvPlaceholders(scope, []byte(item))
 		if err != nil {
 			return nil, err

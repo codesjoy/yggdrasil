@@ -4,15 +4,13 @@ package helloworld
 
 import (
 	context "context"
-
 	xerror "github.com/codesjoy/pkg/basic/xerror"
-	code "google.golang.org/genproto/googleapis/rpc/code"
-
 	interceptor "github.com/codesjoy/yggdrasil/v3/rpc/interceptor"
 	metadata "github.com/codesjoy/yggdrasil/v3/rpc/metadata"
 	stream "github.com/codesjoy/yggdrasil/v3/rpc/stream"
 	client "github.com/codesjoy/yggdrasil/v3/transport/runtime/client"
 	server "github.com/codesjoy/yggdrasil/v3/transport/runtime/server"
+	code "google.golang.org/genproto/googleapis/rpc/code"
 )
 
 // This is a compile-time assertion to ensure that this generated file
@@ -83,18 +81,6 @@ type greeterserviceSayHelloStreamClient struct {
 	stream.ClientStream
 }
 
-func (x *greeterserviceSayHelloStreamClient) Header() (metadata.MD, error) {
-	v, err := x.ClientStream.Header()
-	if err != nil {
-		return nil, err
-	}
-	return v, nil
-}
-
-func (x *greeterserviceSayHelloStreamClient) Trailer() metadata.MD {
-	return x.ClientStream.Trailer()
-}
-
 func (x *greeterserviceSayHelloStreamClient) Send(m *SayHelloStreamRequest) error {
 	return x.ClientStream.SendMsg(m)
 }
@@ -106,7 +92,6 @@ func (x *greeterserviceSayHelloStreamClient) Recv() (*SayHelloStreamResponse, er
 	}
 	return m, nil
 }
-
 func (c *greeterserviceClient) SayHelloClientStream(ctx context.Context) (GreeterServiceSayHelloClientStreamClient, error) {
 	stream, err := c.cc.NewStream(ctx, &GreeterServiceServiceDesc.Streams[1], "/codesjoy.yggdrasil.example.proto.helloword.GreeterService/SayHelloClientStream")
 	if err != nil {
@@ -131,18 +116,6 @@ func (x *greeterserviceSayHelloClientStreamClient) CloseAndRecv() (*SayHelloClie
 	return m, nil
 }
 
-func (x *greeterserviceSayHelloClientStreamClient) Header() (metadata.MD, error) {
-	v, err := x.ClientStream.Header()
-	if err != nil {
-		return nil, err
-	}
-	return v, nil
-}
-
-func (x *greeterserviceSayHelloClientStreamClient) Trailer() metadata.MD {
-	return x.ClientStream.Trailer()
-}
-
 func (x *greeterserviceSayHelloClientStreamClient) Send(m *SayHelloClientStreamRequest) error {
 	return x.ClientStream.SendMsg(m)
 }
@@ -164,18 +137,6 @@ func (c *greeterserviceClient) SayHelloServerStream(ctx context.Context, in *Say
 
 type greeterserviceSayHelloServerStreamClient struct {
 	stream.ClientStream
-}
-
-func (x *greeterserviceSayHelloServerStreamClient) Header() (metadata.MD, error) {
-	v, err := x.ClientStream.Header()
-	if err != nil {
-		return nil, err
-	}
-	return v, nil
-}
-
-func (x *greeterserviceSayHelloServerStreamClient) Trailer() metadata.MD {
-	return x.ClientStream.Trailer()
 }
 
 func (x *greeterserviceSayHelloServerStreamClient) Recv() (*SayHelloServerStreamResponse, error) {
@@ -230,22 +191,6 @@ type greeterserviceSayHelloStreamServer struct {
 	stream.ServerStream
 }
 
-func (x *greeterserviceSayHelloStreamServer) SetHeader(md metadata.MD) error {
-	return x.ServerStream.SetHeader(md)
-}
-
-func (x *greeterserviceSayHelloStreamServer) SendHeader(md metadata.MD) error {
-	return x.ServerStream.SendHeader(md)
-}
-
-func (x *greeterserviceSayHelloStreamServer) SetTrailer(md metadata.MD) {
-	x.ServerStream.SetTrailer(md)
-}
-
-func (x *greeterserviceSayHelloStreamServer) Context() context.Context {
-	return x.ServerStream.Context()
-}
-
 func (x *greeterserviceSayHelloStreamServer) Send(m *SayHelloStreamResponse) error {
 	return x.ServerStream.SendMsg(m)
 }
@@ -264,22 +209,6 @@ func _GreeterService_SayHelloClientStream_Handler(srv interface{}, stream stream
 
 type greeterserviceSayHelloClientStreamServer struct {
 	stream.ServerStream
-}
-
-func (x *greeterserviceSayHelloClientStreamServer) SetHeader(md metadata.MD) error {
-	return x.ServerStream.SetHeader(md)
-}
-
-func (x *greeterserviceSayHelloClientStreamServer) SendHeader(md metadata.MD) error {
-	return x.ServerStream.SendHeader(md)
-}
-
-func (x *greeterserviceSayHelloClientStreamServer) SetTrailer(md metadata.MD) {
-	x.ServerStream.SetTrailer(md)
-}
-
-func (x *greeterserviceSayHelloClientStreamServer) Context() context.Context {
-	return x.ServerStream.Context()
 }
 
 func (x *greeterserviceSayHelloClientStreamServer) SendAndClose(m *SayHelloClientStreamResponse) error {
@@ -304,22 +233,6 @@ func _GreeterService_SayHelloServerStream_Handler(srv interface{}, stream stream
 
 type greeterserviceSayHelloServerStreamServer struct {
 	stream.ServerStream
-}
-
-func (x *greeterserviceSayHelloServerStreamServer) SetHeader(md metadata.MD) error {
-	return x.ServerStream.SetHeader(md)
-}
-
-func (x *greeterserviceSayHelloServerStreamServer) SendHeader(md metadata.MD) error {
-	return x.ServerStream.SendHeader(md)
-}
-
-func (x *greeterserviceSayHelloServerStreamServer) SetTrailer(md metadata.MD) {
-	x.ServerStream.SetTrailer(md)
-}
-
-func (x *greeterserviceSayHelloServerStreamServer) Context() context.Context {
-	return x.ServerStream.Context()
 }
 
 func (x *greeterserviceSayHelloServerStreamServer) Send(m *SayHelloServerStreamResponse) error {
@@ -357,7 +270,8 @@ type UnsafeGreeterServiceServer interface {
 }
 
 // UnimplementedGreeterServiceServer must be embedded to have forward compatible implementations.
-type UnimplementedGreeterServiceServer struct{}
+type UnimplementedGreeterServiceServer struct {
+}
 
 func (UnimplementedGreeterServiceServer) SayHello(context.Context, *SayHelloRequest) (*SayHelloResponse, error) {
 	return nil, xerror.New(code.Code_UNIMPLEMENTED, "method SayHello not implemented")

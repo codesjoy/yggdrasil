@@ -114,3 +114,14 @@ func TestCompile_ServiceOverridesHonorExplicitZeroAndEmptyValues(t *testing.T) {
 	require.Equal(t, "", resolved.Transports.GRPC.ClientServices["svc"].Transport.UserAgent)
 	require.Equal(t, time.Duration(0), resolved.Transports.HTTP.ClientServices["svc"].Timeout)
 }
+
+func TestDedupStringsPreservesInputAndOrder(t *testing.T) {
+	input := []string{"first", "", "second", "first", ""}
+	before := append([]string(nil), input...)
+	result := dedupStrings(input)
+	require.Equal(t, []string{"first", "second"}, result)
+	require.Equal(t, before, input)
+	result[0] = "changed"
+	require.Equal(t, before, input)
+	require.Nil(t, normalizeOrderList([]string{"", ""}))
+}

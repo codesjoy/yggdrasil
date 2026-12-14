@@ -83,6 +83,7 @@ type capabilityEntry struct {
 type capabilityBinding struct {
 	spec    CapabilitySpec
 	entries []capabilityEntry
+	named   map[string]capabilityEntry
 }
 
 type capabilityCollectResult struct {
@@ -90,12 +91,14 @@ type capabilityCollectResult struct {
 	bindings        map[string]capabilityBinding
 	conflicts       []string
 	moduleConflicts map[string][]string
+	specConflicts   map[string][]string
 }
 
 type capabilityCollector struct {
 	index           map[string][]capabilityEntry
 	specs           map[string]CapabilitySpec
 	moduleConflicts map[string][]string
+	specConflicts   map[string][]string
 	conflicts       []string
 }
 
@@ -104,10 +107,12 @@ func newCapabilityCollector() *capabilityCollector {
 		index:           map[string][]capabilityEntry{},
 		specs:           map[string]CapabilitySpec{},
 		moduleConflicts: map[string][]string{},
+		specConflicts:   map[string][]string{},
 	}
 }
 
-func (c *capabilityCollector) addConflict(message string, mods ...Module) {
+func (c *capabilityCollector) addConflict(specName, message string, mods ...Module) {
+	c.specConflicts[specName] = append(c.specConflicts[specName], message)
 	c.conflicts = append(c.conflicts, message)
 	for _, mod := range mods {
 		if mod == nil {
@@ -143,7 +148,10 @@ func (c *capabilityCollector) addCapability(mod Module, cap Capability) (bool, e
 	}
 	if currentSpec, exists := c.specs[cap.Spec.Name]; exists {
 		if message := capabilitySpecConflict(currentSpec, cap.Spec); message != "" {
-			c.addConflict(message, mod)
+			c.addConflict(
+				cap.Spec.Name,
+				message,
+				append(modulesOfEntries(c.index[cap.Spec.Name]), mod)...)
 			return true, errors.New(message)
 		}
 	}
@@ -156,7 +164,10 @@ func (c *capabilityCollector) addCapability(mod Module, cap Capability) (bool, e
 			valueType,
 			cap.Spec.Type,
 		)
-		c.addConflict(message, mod)
+		c.addConflict(
+			cap.Spec.Name,
+			message,
+			append(modulesOfEntries(c.index[cap.Spec.Name]), mod)...)
 		return true, errors.New(message)
 	}
 	c.specs[cap.Spec.Name] = cap.Spec
@@ -175,6 +186,7 @@ func (c *capabilityCollector) result(withBindings bool) capabilityCollectResult 
 		index:           c.index,
 		conflicts:       slicesUniq(c.conflicts),
 		moduleConflicts: normalizeModuleConflicts(c.moduleConflicts),
+		specConflicts:   normalizeModuleConflicts(c.specConflicts),
 	}
 	if withBindings {
 		result.bindings = buildCapabilityBindings(c.index, c.specs)
@@ -187,7 +199,7 @@ func collectCapabilities(modules []Module) (capabilityCollectResult, error) {
 	partial, err := collector.collect(modules)
 	if err != nil {
 		if partial {
-			return collector.result(false), err
+			return collector.result(true), err
 		}
 		return capabilityCollectResult{}, err
 	}
@@ -243,7 +255,7 @@ func capabilitySpecConflict(current, next CapabilitySpec) string {
 func addCapabilityConflicts(
 	index map[string][]capabilityEntry,
 	specs map[string]CapabilitySpec,
-	addConflict func(string, ...Module),
+	addConflict func(string, string, ...Module),
 ) {
 	for specName, entries := range index {
 		spec := specs[specName]
@@ -255,7 +267,7 @@ func addCapabilityConflicts(
 					specName,
 					len(entries),
 				)
-				addConflict(message, modulesOfEntries(entries)...)
+				addConflict(specName, message, modulesOfEntries(entries)...)
 			}
 		case OptionalOne:
 			if len(entries) > 1 {
@@ -264,7 +276,7 @@ func addCapabilityConflicts(
 					specName,
 					len(entries),
 				)
-				addConflict(message, modulesOfEntries(entries)...)
+				addConflict(specName, message, modulesOfEntries(entries)...)
 			}
 		case NamedOne, OrderedMany:
 			seen := map[string]struct{}{}
@@ -275,7 +287,7 @@ func addCapabilityConflicts(
 						specName,
 						item.name,
 					)
-					addConflict(message, modulesOfEntries(entries)...)
+					addConflict(specName, message, modulesOfEntries(entries)...)
 					continue
 				}
 				seen[item.name] = struct{}{}
@@ -299,7 +311,12 @@ func buildCapabilityBindings(
 			}
 			return entries[i].module.Name() < entries[j].module.Name()
 		})
+		named := make(map[string]capabilityEntry, len(entries))
+		for _, entry := range entries {
+			named[entry.name] = entry
+		}
 		bindings[specName] = capabilityBinding{
+			named:   named,
 			spec:    spec,
 			entries: entries,
 		}
@@ -338,7 +355,16 @@ func (h *Hub) capabilityEntries(spec CapabilitySpec) ([]capabilityEntry, error) 
 	if !h.sealed {
 		return nil, errHubNotSealed
 	}
-	entries := append([]capabilityEntry(nil), h.capabilityIdx[spec.Name]...)
+	entries := h.capabilityIdx[spec.Name]
+	if binding, ok := h.capabilityBindings[spec.Name]; ok &&
+		binding.spec.Cardinality != spec.Cardinality {
+		return nil, fmt.Errorf(
+			"capability %q cardinality mismatch: %s vs %s",
+			spec.Name,
+			binding.spec.Cardinality,
+			spec.Cardinality,
+		)
+	}
 	for _, item := range entries {
 		if !typeMatches(spec.Type, item.valueType) {
 			return nil, fmt.Errorf("capability %q provider %q type mismatch", spec.Name, item.name)
@@ -481,11 +507,15 @@ func ResolveNamed[T any](h *Hub, spec CapabilitySpec, name string) (T, error) {
 	if err != nil {
 		return zero, err
 	}
-	for _, item := range entries {
-		if item.name != name {
-			continue
-		}
-		return castValue[T](item.value)
+	h.mu.RLock()
+	binding, indexed := h.capabilityBindings[spec.Name]
+	h.mu.RUnlock()
+	entry, ok := binding.named[name]
+	if !indexed {
+		entry, ok = findNamedEntry(entries, name)
+	}
+	if ok {
+		return castValue[T](entry.value)
 	}
 	return zero, fmt.Errorf("capability %q provider %q not found", spec.Name, name)
 }
@@ -499,16 +529,22 @@ func ResolveOrdered[T any](h *Hub, spec CapabilitySpec, names []string) ([]T, er
 	if err != nil {
 		return nil, err
 	}
-	index := map[string]capabilityEntry{}
-	for _, item := range entries {
-		if _, exists := index[item.name]; exists {
-			return nil, fmt.Errorf(
-				"capability %q has duplicate provider name %q",
-				spec.Name,
-				item.name,
-			)
+	h.mu.RLock()
+	binding, indexed := h.capabilityBindings[spec.Name]
+	h.mu.RUnlock()
+	index := binding.named
+	if !indexed {
+		index = make(map[string]capabilityEntry, len(entries))
+		for _, entry := range entries {
+			if _, exists := index[entry.name]; exists {
+				return nil, fmt.Errorf(
+					"capability %q has duplicate provider name %q",
+					spec.Name,
+					entry.name,
+				)
+			}
+			index[entry.name] = entry
 		}
-		index[item.name] = item
 	}
 	out := make([]T, 0, len(names))
 	seen := map[string]struct{}{}
@@ -532,4 +568,13 @@ func ResolveOrdered[T any](h *Hub, spec CapabilitySpec, names []string) ([]T, er
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+func findNamedEntry(entries []capabilityEntry, name string) (capabilityEntry, bool) {
+	for _, entry := range entries {
+		if entry.name == name {
+			return entry, true
+		}
+	}
+	return capabilityEntry{}, false
 }

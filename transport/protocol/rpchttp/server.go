@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/codesjoy/yggdrasil/v3/observability/stats"
@@ -49,6 +50,9 @@ func ServerProviderWithSettings(
 			if opts.Attr == nil {
 				opts.Attr = map[string]string{}
 			}
+			if statsHandler == nil {
+				statsHandler = stats.NoOpHandler
+			}
 			codec, err := newConfiguredMarshalersWithBuilders(builders, opts.Marshaler)
 			if err != nil {
 				return nil, err
@@ -57,6 +61,7 @@ func ServerProviderWithSettings(
 				opts:         &opts,
 				handle:       handle,
 				statsHandler: statsHandler,
+				emitStats:    !stats.IsNoOpHandler(statsHandler),
 				codec:        codec,
 			}
 			material, err := buildSecurityMaterial(
@@ -85,15 +90,17 @@ func ServerProviderWithSettings(
 type server struct {
 	opts *ServerConfig
 
-	mu      sync.Mutex
-	lis     net.Listener
-	httpSvr *http.Server
-	closed  bool
-	address string
+	mu            sync.Mutex
+	lis           net.Listener
+	httpSvr       *http.Server
+	closed        bool
+	address       string
+	publishedAddr atomic.Pointer[serverAddress]
 
 	handle remote.MethodHandle
 
 	statsHandler     stats.Handler
+	emitStats        bool
 	codec            marshalerSet
 	securityMaterial security.Material
 	securityMode     security.Mode
@@ -121,6 +128,7 @@ func (s *server) Start() error {
 	}
 	s.lis = lis
 	s.address = lis.Addr().String()
+	s.publishedAddr.Store(&serverAddress{addr: lis.Addr(), text: s.address})
 	return nil
 }
 
@@ -179,12 +187,15 @@ func (s *server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		method = "/" + method
 	}
 
+	emitStats := s.emitStats
 	ctx := r.Context()
 	ctx = metadata.WithInContext(
 		ctx,
 		transportmeta.ExtractMetadata(r.Header, MetadataHeaderPrefix),
 	)
-	ctx = s.statsHandler.TagRPC(ctx, &stats.RPCTagInfoBase{FullMethod: method})
+	if emitStats {
+		ctx = s.statsHandler.TagRPC(ctx, &stats.RPCTagInfoBase{FullMethod: method})
+	}
 	ctx = metadata.WithStreamContext(ctx)
 	localAddr := s.localAddr()
 	authInfo, err := s.authenticateRequest(r)
@@ -204,9 +215,10 @@ func (s *server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		localAddr:          localAddr,
 		maxBodyBytes:       localAddrOrZero(s.opts.MaxBodyBytes),
 		statsHandler:       s.statsHandler,
+		emitStats:          emitStats,
 		beginTime:          time.Now(),
 		remoteEndpoint:     r.RemoteAddr,
-		localEndpoint:      addrString(localAddr),
+		localEndpoint:      s.localEndpoint(),
 		configuredInbound:  s.codec.inbound,
 		configuredOutbound: s.codec.outbound,
 	}
@@ -237,11 +249,26 @@ func localAddrOrZero(v int64) int64 {
 	return v
 }
 
+type serverAddress struct {
+	addr net.Addr
+	text string
+}
+
 func (s *server) localAddr() net.Addr {
+	if published := s.publishedAddr.Load(); published != nil {
+		return published.addr
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lis == nil {
 		return nil
 	}
 	return s.lis.Addr()
+}
+
+func (s *server) localEndpoint() string {
+	if published := s.publishedAddr.Load(); published != nil {
+		return published.text
+	}
+	return addrString(s.localAddr())
 }

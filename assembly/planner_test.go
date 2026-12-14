@@ -113,7 +113,7 @@ func testPlannerModules() []module.Module {
 		}
 	}
 	return []module.Module{
-		testCapabilityModule{
+		staticCapabilityModule{
 			name: "test.foundation",
 			capabilities: []module.Capability{
 				buildNamed(capLoggerHandler, "text", module.NamedOne),
@@ -242,6 +242,26 @@ func TestDryRunAppliesModeDefaultsAndTemplates(t *testing.T) {
 	require.Equal(t, []string{"logger"}, result.EffectiveResolved.Transports.Rest.Middleware.All)
 	require.Equal(t, []string{"multi_registry"}, result.CapabilityBindings[capRegistry])
 	require.NotEmpty(t, result.Hash)
+}
+
+func TestForcedTemplateRequiresVersionAfterPrecedence(t *testing.T) {
+	input := compileTestInput(t, map[string]any{
+		"yggdrasil": map[string]any{
+			"overrides": map[string]any{
+				"force_templates": map[string]any{chainUnaryServer: "default-observable"},
+			},
+		},
+	})
+	_, err := Plan(context.Background(), input)
+	var assemblyErr *Error
+	require.ErrorAs(t, err, &assemblyErr)
+	require.Equal(t, ErrTemplateVersionNotFound, assemblyErr.Code)
+	input.Overrides = append(input.Overrides,
+		ForceTemplate(chainUnaryServer, "default-observable", "v1"))
+	result, err := Plan(context.Background(), input)
+	require.NoError(t, err)
+	require.Equal(t, "v1", result.Spec.Chains[chainUnaryServer].Version)
+	require.Equal(t, "code_override", result.ChainSources[chainUnaryServer])
 }
 
 func TestDryRunHonorsOverridesAndDisableAuto(t *testing.T) {

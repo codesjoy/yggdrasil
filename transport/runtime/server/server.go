@@ -21,6 +21,7 @@ import (
 
 	"github.com/codesjoy/yggdrasil/v3/observability/stats"
 	"github.com/codesjoy/yggdrasil/v3/rpc/interceptor"
+	"github.com/codesjoy/yggdrasil/v3/rpc/stream"
 	remote "github.com/codesjoy/yggdrasil/v3/transport"
 	"github.com/codesjoy/yggdrasil/v3/transport/gateway/rest"
 	"github.com/codesjoy/yggdrasil/v3/transport/support/marshaler"
@@ -41,6 +42,7 @@ type serverInfo struct {
 
 type server struct {
 	mu                sync.RWMutex
+	routes            map[string]methodRoute
 	services          map[string]*ServiceInfo // service name -> service serverInfo
 	servicesDesc      map[string][]methodInfo
 	restRouterDesc    []restRouterInfo
@@ -77,4 +79,10 @@ func New(runtimeSnapshot Runtime) (Server, error) {
 		return nil, errors.New("server runtime is required")
 	}
 	return newServer(runtimeSnapshot)
+}
+
+type methodRoute struct {
+	service   *ServiceInfo
+	unary     *MethodDesc
+	streaming *stream.Desc
 }

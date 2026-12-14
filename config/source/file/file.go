@@ -177,58 +177,57 @@ func (f *file) watch() (source.Data, error) {
 		return nil, errSourceClosed
 	default:
 	}
-	select {
-	case event, ok := <-fw.Events:
-		if !ok {
-			return nil, errSourceClosed
-		}
-		if event.Op == fsnotify.Rename {
-			_, err := os.Stat(event.Name)
-			if err == nil || !errors.Is(err, os.ErrNotExist) {
-				if err = fw.Add(f.path); err != nil {
-					return nil, err
-				}
+	for {
+		select {
+		case event, ok := <-fw.Events:
+			if !ok {
+				return nil, errSourceClosed
 			}
-			func() {
-				bo := backoff.Exponential{Config: backoff.Config{
-					BaseDelay:  time.Second,
-					Multiplier: 1.6,
-					Jitter:     0.2,
-					MaxDelay:   time.Second * 30,
-				}}
-				retries := 0
-				t := time.NewTimer(time.Millisecond)
-				defer t.Stop()
-				for {
-					select {
-					case <-f.exit:
-						return
-					case <-t.C:
-						_, err := os.Stat(f.path)
-						if err == nil || !errors.Is(err, os.ErrNotExist) {
-							if err = fw.Add(f.path); err == nil {
-								return
+			if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
+				continue
+			}
+			if event.Op&(fsnotify.Rename|fsnotify.Remove) != 0 {
+				func() {
+					bo := backoff.Exponential{Config: backoff.Config{
+						BaseDelay:  time.Second,
+						Multiplier: 1.6,
+						Jitter:     0.2,
+						MaxDelay:   time.Second * 30,
+					}}
+					retries := 0
+					t := time.NewTimer(time.Millisecond)
+					defer t.Stop()
+					for {
+						select {
+						case <-f.exit:
+							return
+						case <-t.C:
+							_, err := os.Stat(f.path)
+							if err == nil || !errors.Is(err, os.ErrNotExist) {
+								if err = fw.Add(f.path); err == nil {
+									return
+								}
 							}
+							slog.Error("add watch", slog.Any("error", err))
+							retries++
+							t.Reset(bo.Backoff(retries))
 						}
-						slog.Error("add watch", slog.Any("error", err))
-						retries++
-						t.Reset(bo.Backoff(retries))
 					}
-				}
-			}()
-		}
-		_, err := os.Stat(f.path)
-		if err != nil {
+				}()
+			}
+			_, err := os.Stat(f.path)
+			if err != nil {
+				return nil, err
+			}
+			return f.Read()
+		case err, ok := <-fw.Errors:
+			if !ok {
+				return nil, errSourceClosed
+			}
 			return nil, err
-		}
-		return f.Read()
-	case err, ok := <-fw.Errors:
-		if !ok {
+		case <-f.exit:
 			return nil, errSourceClosed
 		}
-		return nil, err
-	case <-f.exit:
-		return nil, errSourceClosed
 	}
 }
 

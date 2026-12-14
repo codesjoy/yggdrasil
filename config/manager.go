@@ -17,6 +17,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sync"
@@ -58,10 +59,7 @@ type watcher struct {
 
 var errManagerClosed = errors.New("config manager is closed")
 
-var (
-	defaultMu      sync.RWMutex
-	defaultManager = NewManager()
-)
+var defaultManager atomic.Pointer[Manager]
 
 // Manager owns layered configuration sources and a current immutable snapshot.
 type Manager struct {
@@ -78,6 +76,7 @@ type Manager struct {
 
 	snapshotMap map[string]any
 	snapshot    atomic.Value
+	layersDirty bool
 }
 
 // NewManager creates an empty configuration manager.
@@ -85,6 +84,7 @@ func NewManager() *Manager {
 	manager := &Manager{
 		layers:      map[string]layer{},
 		snapshotMap: map[string]any{},
+		layersDirty: true,
 	}
 	manager.snapshot.Store(NewSnapshot(map[string]any{}))
 	return manager
@@ -253,7 +253,7 @@ func (m *Manager) watch(path []string, fn func(Snapshot), onError ...func(error)
 		fn:      fn,
 		onError: errorFn,
 	})
-	snapshot := NewSnapshot(Lookup(m.snapshotMap, storedPath...))
+	snapshot := Snapshot{value: lookupRaw(m.snapshotMap, storedPath...)}
 	m.mu.Unlock()
 
 	fn(snapshot)
@@ -331,6 +331,7 @@ func (m *Manager) replaceLayerData(name string, watchID uint64, data map[string]
 		return
 	}
 	m.layers[name] = next
+	m.layersDirty = true
 	notify := m.publishSnapshotLocked()
 	m.mu.Unlock()
 	m.dispatch(notify)
@@ -359,6 +360,9 @@ func (m *Manager) commitExternalLayer(
 		next.watchID = m.nextWatchID
 	}
 	m.layers[name] = next
+	if !exists || prev.priority != next.priority || !reflect.DeepEqual(prev.data, next.data) {
+		m.layersDirty = true
+	}
 
 	return prev.src, prev.stop, m.publishSnapshotLocked(), next.watchID, true
 }
@@ -388,13 +392,62 @@ func (m *Manager) mergeLocked() map[string]any {
 	})
 
 	merged := map[string]any{}
-	for _, item := range layers {
-		merged = configtree.MergeMaps(merged, item.data)
+	for index := len(layers) - 1; index >= 0; index-- {
+		merged = mergeImmutableMaps(merged, layers[index].data)
 	}
 	return merged
 }
 
+// mergeImmutableMaps adds lower-priority subtrees to high without mutating
+// either input. Existing high-priority values win and their subtrees are shared.
+func mergeImmutableMaps(high, low map[string]any) map[string]any {
+	if len(low) == 0 {
+		return high
+	}
+	if len(high) == 0 {
+		return low
+	}
+	out := high
+	for key, lowValue := range low {
+		highValue, exists := high[key]
+		if !exists {
+			out = cloneConfigMap(out)
+			out[key] = lowValue
+			continue
+		}
+		highMap, highIsMap := highValue.(map[string]any)
+		lowMap, lowIsMap := lowValue.(map[string]any)
+		if highIsMap && lowIsMap {
+			child := mergeImmutableMaps(highMap, lowMap)
+			if !sameConfigMap(highMap, child) {
+				out = cloneConfigMap(out)
+				out[key] = child
+			}
+			continue
+		}
+	}
+	return out
+}
+
+func cloneConfigMap(src map[string]any) map[string]any {
+	if src == nil {
+		return map[string]any{}
+	}
+	return maps.Clone(src)
+}
+
+func sameConfigMap(left, right map[string]any) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return reflect.ValueOf(left).UnsafePointer() == reflect.ValueOf(right).UnsafePointer()
+}
+
 func (m *Manager) publishSnapshotLocked() []notification {
+	if !m.layersDirty {
+		return nil
+	}
+	m.layersDirty = false
 	next := m.mergeLocked()
 	previous := m.snapshotMap
 	if reflect.DeepEqual(previous, next) {
@@ -402,7 +455,7 @@ func (m *Manager) publishSnapshotLocked() []notification {
 		return nil
 	}
 	m.snapshotMap = next
-	m.snapshot.Store(NewSnapshot(next))
+	m.snapshot.Store(Snapshot{value: next})
 	return m.collectNotificationsLocked(previous, next)
 }
 
@@ -413,14 +466,14 @@ func (m *Manager) collectNotificationsLocked(prev, next map[string]any) []notifi
 
 	notify := make([]notification, 0, len(m.watchers))
 	for _, item := range m.watchers {
-		before := Lookup(prev, item.path...)
-		after := Lookup(next, item.path...)
+		before := lookupRaw(prev, item.path...)
+		after := lookupRaw(next, item.path...)
 		if reflect.DeepEqual(before, after) {
 			continue
 		}
 		notify = append(notify, notification{
 			fn:       item.fn,
-			snapshot: NewSnapshot(after),
+			snapshot: Snapshot{value: after},
 		})
 	}
 	return notify
@@ -474,9 +527,14 @@ func decodeSourceData(data source.Data) (map[string]any, error) {
 
 // Default returns the process-global configuration manager used by yggdrasil bootstrapping.
 func Default() *Manager {
-	defaultMu.RLock()
-	defer defaultMu.RUnlock()
-	return defaultManager
+	if current := defaultManager.Load(); current != nil {
+		return current
+	}
+	candidate := NewManager()
+	if defaultManager.CompareAndSwap(nil, candidate) {
+		return candidate
+	}
+	return defaultManager.Load()
 }
 
 // SetDefault swaps the process-global configuration manager and returns the previous one.
@@ -484,9 +542,6 @@ func SetDefault(next *Manager) *Manager {
 	if next == nil {
 		next = NewManager()
 	}
-	defaultMu.Lock()
-	prev := defaultManager
-	defaultManager = next
-	defaultMu.Unlock()
-	return prev
+	Default()
+	return defaultManager.Swap(next)
 }

@@ -40,6 +40,7 @@ type planner struct {
 	selectedDefaults  map[string]string
 	defaultSources    map[string]string
 	defaultCandidates map[string][]DefaultCandidate
+	explicitChains    map[string]explicitChainSelection
 	selectedChains    map[string]Chain
 	chainSources      map[string]string
 	matchedAutoRules  []MatchedAutoRule
@@ -65,7 +66,7 @@ func Plan(ctx context.Context, in Input) (*Result, error) {
 		selectedChains:     map[string]Chain{},
 		chainSources:       map[string]string{},
 	}
-	p.registry = newDefaultPlannerRegistry()
+	p.registry = builtInPlannerRegistry()
 	for _, item := range in.Overrides {
 		if item == nil {
 			continue

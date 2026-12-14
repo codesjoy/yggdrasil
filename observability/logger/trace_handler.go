@@ -16,6 +16,7 @@ package logger
 
 import (
 	"context"
+	"encoding/hex"
 	"log/slog"
 
 	"go.opentelemetry.io/otel/trace"
@@ -42,15 +43,24 @@ func (h *traceHandler) Handle(ctx context.Context, r slog.Record) error {
 		return h.base.Handle(ctx, r)
 	}
 
-	clone := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
-	clone.AddAttrs(
-		slog.String("trace_id", spanCtx.TraceID().String()),
-		slog.String("span_id", spanCtx.SpanID().String()),
+	var ids [48]byte
+	traceID, spanID := spanCtx.TraceID(), spanCtx.SpanID()
+	hex.Encode(ids[:32], traceID[:])
+	hex.Encode(ids[32:], spanID[:])
+	encoded := string(ids[:])
+	var local [16]slog.Attr
+	attrs := local[:0]
+	if r.NumAttrs()+2 > len(local) {
+		attrs = make([]slog.Attr, 0, r.NumAttrs()+2)
+	}
+	attrs = append(
+		attrs,
+		slog.String("trace_id", encoded[:32]),
+		slog.String("span_id", encoded[32:]),
 	)
-	r.Attrs(func(attr slog.Attr) bool {
-		clone.AddAttrs(attr)
-		return true
-	})
+	r.Attrs(func(attr slog.Attr) bool { attrs = append(attrs, attr); return true })
+	clone := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+	clone.AddAttrs(attrs...)
 	return h.base.Handle(ctx, clone)
 }
 

@@ -422,14 +422,14 @@ func chainUnaryClientInterceptors(
 		invoker UnaryInvoker,
 	) error {
 		next := invoker
-		for i := len(interceptors) - 1; i >= 0; i-- {
+		for i := len(interceptors) - 1; i >= 1; i-- {
 			current := interceptors[i]
 			downstream := next
 			next = func(ctx context.Context, method string, req, reply any) error {
 				return current(ctx, method, req, reply, downstream)
 			}
 		}
-		return next(ctx, method, req, reply)
+		return interceptors[0](ctx, method, req, reply, next)
 	}
 }
 
@@ -517,7 +517,7 @@ func chainStreamClientInterceptors(
 		streamer Streamer,
 	) (stream.ClientStream, error) {
 		next := streamer
-		for i := len(interceptors) - 1; i >= 0; i-- {
+		for i := len(interceptors) - 1; i >= 1; i-- {
 			current := interceptors[i]
 			downstream := next
 			next = func(
@@ -528,7 +528,7 @@ func chainStreamClientInterceptors(
 				return current(ctx, desc, method, downstream)
 			}
 		}
-		return next(ctx, desc, method)
+		return interceptors[0](ctx, desc, method, next)
 	}
 }
 
@@ -613,14 +613,14 @@ func chainUnaryServerInterceptors(
 		handler UnaryHandler,
 	) (interface{}, error) {
 		next := handler
-		for i := len(interceptors) - 1; i >= 0; i-- {
+		for i := len(interceptors) - 1; i >= 1; i-- {
 			current := interceptors[i]
 			downstream := next
 			next = func(ctx context.Context, req any) (any, error) {
 				return current(ctx, req, info, downstream)
 			}
 		}
-		return next(ctx, req)
+		return interceptors[0](ctx, req, info, next)
 	}
 }
 
@@ -705,13 +705,13 @@ func chainStreamServerInterceptors(
 		handler stream.Handler,
 	) error {
 		next := handler
-		for i := len(interceptors) - 1; i >= 0; i-- {
+		for i := len(interceptors) - 1; i >= 1; i-- {
 			current := interceptors[i]
 			downstream := next
 			next = func(srv any, stream stream.ServerStream) error {
 				return current(srv, stream, info, downstream)
 			}
 		}
-		return next(srv, ss)
+		return interceptors[0](srv, ss, info, next)
 	}
 }

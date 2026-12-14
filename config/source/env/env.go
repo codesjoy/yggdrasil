@@ -17,11 +17,10 @@ package env
 
 import (
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/codesjoy/pkg/utils/xmap"
+	"github.com/codesjoy/yggdrasil/v3/internal/configtree"
 
 	"github.com/codesjoy/yggdrasil/v3/config/source"
 )
@@ -52,9 +51,8 @@ func (e *env) parseValue(value string) any {
 func (e *env) Read() (source.Data, error) {
 	result := make(map[string]any)
 	for _, envVar := range os.Environ() {
-		pair := strings.SplitN(envVar, "=", 2)
-		value := pair[1]
-		key := strings.ToLower(pair[0])
+		rawKey, value, _ := strings.Cut(envVar, "=")
+		key := strings.ToLower(rawKey)
 		if _, ignored := e.ignoredKeys[key]; ignored {
 			continue
 		}
@@ -71,28 +69,18 @@ func (e *env) Read() (source.Data, error) {
 				continue
 			}
 		}
-		keys := strings.Split(key, e.delimiter)
-		slices.Reverse(keys)
-		tmp := make(map[string]any)
-		for i, k := range keys {
-			if i == 0 {
-				if e.parseArray {
-					values := strings.Split(value, e.arraySep)
-					if len(values) > 1 {
-						tmpVal := make([]any, len(values))
-						for j, item := range values {
-							tmpVal[j] = e.parseValue(item)
-						}
-						tmp[k] = tmpVal
-						continue
-					}
+		parsed := e.parseValue(value)
+		if e.parseArray {
+			values := strings.Split(value, e.arraySep)
+			if len(values) > 1 {
+				items := make([]any, len(values))
+				for i, item := range values {
+					items[i] = e.parseValue(item)
 				}
-				tmp[k] = e.parseValue(value)
-				continue
+				parsed = items
 			}
-			tmp = map[string]any{k: tmp}
 		}
-		xmap.MergeStringMap(result, tmp)
+		configtree.MergePath(result, strings.Split(key, e.delimiter), parsed)
 	}
 	return source.NewMapData(result), nil
 }
@@ -130,6 +118,8 @@ func (e *env) Close() error {
 
 // NewSource returns a new env source.
 func NewSource(pre, sp []string, opts ...Option) source.Source {
+	pre = append([]string(nil), pre...)
+	sp = append([]string(nil), sp...)
 	for i, item := range pre {
 		pre[i] = strings.ToLower(item)
 	}

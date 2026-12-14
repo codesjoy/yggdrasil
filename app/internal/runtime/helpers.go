@@ -284,5 +284,5 @@ func ResolvedRequiresRestart(current, next settings.Resolved) bool {
 		!reflect.DeepEqual(current.Balancers, next.Balancers) ||
 		!reflect.DeepEqual(current.Transports, next.Transports) ||
 		!reflect.DeepEqual(current.Extensions, next.Extensions) ||
-		!reflect.DeepEqual(current.Telemetry.Stats, next.Telemetry.Stats)
+		!reflect.DeepEqual(current.Telemetry, next.Telemetry)
 }

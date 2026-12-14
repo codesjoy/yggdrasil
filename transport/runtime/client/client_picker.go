@@ -55,7 +55,7 @@ func (c *client) updatePicker(p balancer.Picker) {
 	close(old.blockingCh)
 }
 
-func (c *client) pick(failFast bool, info *balancer.RPCInfo) (balancer.PickResult, error) {
+func (c *client) pick(failFast bool, info balancer.RPCInfo) (balancer.PickResult, error) {
 	var ch chan struct{}
 
 	var lastPickErr error
@@ -99,7 +99,7 @@ func (c *client) pick(failFast bool, info *balancer.RPCInfo) (balancer.PickResul
 
 		p := pg.picker
 
-		pickResult, err := p.Next(*info)
+		pickResult, err := p.Next(info)
 		if err != nil {
 			if errors.Is(err, balancer.ErrNoAvailableInstance) {
 				ch = pg.blockingCh

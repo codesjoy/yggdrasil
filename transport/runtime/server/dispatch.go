@@ -28,6 +28,15 @@ import (
 )
 
 func (s *server) handleStream(ss remote.ServerStream) {
+	target := strings.TrimPrefix(ss.Method(), "/")
+	if route, ok := s.routes[target]; ok {
+		if route.unary != nil {
+			s.processUnaryRPC(route.unary, route.service, ss)
+		} else {
+			s.processStreamRPC(route.streaming, route.service, ss)
+		}
+		return
+	}
 	serviceName, methodName, err := splitMethodTarget(ss.Method())
 	if err != nil {
 		ss.Finish(nil, xerror.New(code.Code_UNIMPLEMENTED, err.Error()))
@@ -89,6 +98,10 @@ func (s *server) processStreamRPC(desc *stream.Desc, srv *ServiceInfo, ss remote
 		ss.Finish(nil, err)
 	}()
 	if err = ss.Start(desc.ClientStreams, desc.ServerStreams); err != nil {
+		return
+	}
+	if s.streamInterceptor == nil {
+		err = desc.Handler(srv.ServiceImpl, ss)
 		return
 	}
 	si := &interceptor.StreamServerInfo{

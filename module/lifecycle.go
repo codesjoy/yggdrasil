@@ -211,8 +211,18 @@ func reloadAffectedModules(
 	if forceAll {
 		return append(affected, topo...)
 	}
+	cache := make(map[string]bool)
 	for _, mod := range topo {
-		if configChanged(mod, oldSnap, newSnap) {
+		path := ""
+		if configurable, ok := mod.(Configurable); ok {
+			path = configurable.ConfigPath()
+		}
+		changed, known := cache[path]
+		if !known {
+			changed = configChanged(mod, oldSnap, newSnap)
+			cache[path] = changed
+		}
+		if changed {
 			affected = append(affected, mod)
 		}
 	}

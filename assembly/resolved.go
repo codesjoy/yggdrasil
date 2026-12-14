@@ -15,7 +15,7 @@
 package assembly
 
 import (
-	"encoding/json"
+	"github.com/codesjoy/yggdrasil/v3/internal/configtree"
 
 	"github.com/codesjoy/yggdrasil/v3/internal/settings"
 )
@@ -60,15 +60,7 @@ func (p *planner) buildEffectiveResolved() (settings.Resolved, error) {
 }
 
 func cloneResolved(resolved settings.Resolved) (settings.Resolved, error) {
-	var root settings.Root
-	data, err := json.Marshal(resolved.Root)
-	if err != nil {
-		return settings.Resolved{}, err
-	}
-	if err := json.Unmarshal(data, &root); err != nil {
-		return settings.Resolved{}, err
-	}
-	return settings.Compile(root)
+	return configtree.NormalizeValue(resolved).(settings.Resolved), nil
 }
 
 func applyServerChain(target *settings.Resolved, path string, chain Chain) {

@@ -85,6 +85,7 @@ func newTestServerStream(req *http.Request, w http.ResponseWriter) *httpServerSt
 		req:                req,
 		w:                  w,
 		statsHandler:       stats.NoOpHandler,
+		emitStats:          false,
 		configuredInbound:  marshaler.NewJSONPbMarshalerWithConfig(nil),
 		configuredOutbound: marshaler.NewJSONPbMarshalerWithConfig(nil),
 	}
@@ -105,6 +106,7 @@ func TestHTTPServerStream_Context(t *testing.T) {
 		req:                req,
 		w:                  httptest.NewRecorder(),
 		statsHandler:       stats.NoOpHandler,
+		emitStats:          false,
 		configuredInbound:  marshaler.NewJSONPbMarshalerWithConfig(nil),
 		configuredOutbound: marshaler.NewJSONPbMarshalerWithConfig(nil),
 	}
@@ -754,14 +756,29 @@ func newRoundTripClientStream(
 	transport http.RoundTripper,
 	statsHandler stats.Handler,
 ) *httpClientStream {
+	return newRoundTripClientStreamWithMarshalers(
+		transport,
+		statsHandler,
+		marshaler.NewJSONPbMarshalerWithConfig(nil),
+		marshaler.NewJSONPbMarshalerWithConfig(nil),
+	)
+}
+
+func newRoundTripClientStreamWithMarshalers(
+	transport http.RoundTripper,
+	statsHandler stats.Handler,
+	outbound marshaler.Marshaler,
+	inbound marshaler.Marshaler,
+) *httpClientStream {
 	return &httpClientStream{
 		ctx:                context.Background(),
 		method:             "/test.Service/Method",
 		endpointAddr:       "http://example.test",
 		httpClient:         &http.Client{Transport: transport},
 		statsHandler:       statsHandler,
-		configuredOutbound: marshaler.NewJSONPbMarshalerWithConfig(nil),
-		configuredInbound:  marshaler.NewJSONPbMarshalerWithConfig(nil),
+		emitStats:          !stats.IsNoOpHandler(statsHandler),
+		configuredOutbound: outbound,
+		configuredInbound:  inbound,
 	}
 }
 
@@ -877,12 +894,19 @@ func benchmarkHTTPClientStreamUnary(b *testing.B, responseBody []byte, headerFir
 	})
 	request := &testMessage{Value: "req"}
 	target := &testMessage{}
+	outbound := marshaler.NewJSONPbMarshalerWithConfig(nil)
+	inbound := marshaler.NewJSONPbMarshalerWithConfig(nil)
 
 	b.ReportAllocs()
 	b.SetBytes(int64(len(responseBody)))
 	b.ResetTimer()
 	for range b.N {
-		cs := newRoundTripClientStream(transport, stats.NoOpHandler)
+		cs := newRoundTripClientStreamWithMarshalers(
+			transport,
+			stats.NoOpHandler,
+			outbound,
+			inbound,
+		)
 		if err := cs.SendMsg(request); err != nil {
 			b.Fatal(err)
 		}

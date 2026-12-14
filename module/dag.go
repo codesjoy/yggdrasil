@@ -22,8 +22,9 @@ import (
 )
 
 type dagResult struct {
-	order  []Module
-	layers map[string]int
+	order          []Module
+	layers         map[string]int
+	errorsByModule map[string][]string
 }
 
 func buildDAG(modules []Module, index map[string]Module) (dagResult, []string, error) {
@@ -36,11 +37,16 @@ func buildDAG(modules []Module, index map[string]Module) (dagResult, []string, e
 	}
 
 	var dependencyErrors []string
+	errorsByModule := make(map[string][]string)
 	for _, mod := range modules {
 		name := mod.Name()
 		deps := dependsOn(mod)
 		for _, dep := range deps {
 			if _, ok := index[dep]; !ok {
+				errorsByModule[name] = append(
+					errorsByModule[name],
+					fmt.Sprintf("module %q depends on missing module %q", name, dep),
+				)
 				dependencyErrors = append(
 					dependencyErrors,
 					fmt.Sprintf("module %q depends on missing module %q", name, dep),
@@ -53,7 +59,11 @@ func buildDAG(modules []Module, index map[string]Module) (dagResult, []string, e
 	}
 	if len(dependencyErrors) > 0 {
 		slices.Sort(dependencyErrors)
-		return dagResult{}, dependencyErrors, errors.New(strings.Join(dependencyErrors, "; "))
+		return dagResult{
+				errorsByModule: errorsByModule,
+			}, dependencyErrors, errors.New(
+				strings.Join(dependencyErrors, "; "),
+			)
 	}
 
 	ready := make([]Module, 0, len(modules))
@@ -92,13 +102,27 @@ func buildDAG(modules []Module, index map[string]Module) (dagResult, []string, e
 		cycle := detectCycle(modules, outgoing)
 		if len(cycle) == 0 {
 			dependencyErrors = append(dependencyErrors, "module dependency cycle detected")
-			return dagResult{}, dependencyErrors, fmt.Errorf("module dependency cycle detected")
+			return dagResult{
+					errorsByModule: errorsByModule,
+				}, dependencyErrors, fmt.Errorf(
+					"module dependency cycle detected",
+				)
 		}
 		dependencyErrors = append(
 			dependencyErrors,
 			fmt.Sprintf("module dependency cycle detected: %s", strings.Join(cycle, " -> ")),
 		)
-		return dagResult{}, dependencyErrors, errors.New(strings.Join(dependencyErrors, "; "))
+		for _, name := range cycle[:len(cycle)-1] {
+			errorsByModule[name] = append(
+				errorsByModule[name],
+				dependencyErrors[len(dependencyErrors)-1],
+			)
+		}
+		return dagResult{
+				errorsByModule: errorsByModule,
+			}, dependencyErrors, errors.New(
+				strings.Join(dependencyErrors, "; "),
+			)
 	}
 
 	return dagResult{order: order, layers: layers}, nil, nil

@@ -22,6 +22,7 @@ import (
 	"math"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ggrpc "google.golang.org/grpc"
@@ -91,12 +92,13 @@ func ClientProviderWithSettings(
 			}
 
 			cc := &clientConn{
-				cfg:           cfg,
-				conn:          conn,
-				state:         remoteStateFromConnectivity(conn.GetState()),
-				endpoint:      endpoint,
-				onStateChange: onStateChange,
+				cfg:                cfg,
+				defaultCallOptions: defaultGRPCCallOptions(cfg),
+				conn:               conn,
+				endpoint:           endpoint,
+				onStateChange:      onStateChange,
 			}
+			cc.state.Store(int32(remoteStateFromConnectivity(conn.GetState())))
 			cc.ctx, cc.cancel = context.WithCancel(ctx)
 			go cc.watchConnectivity()
 			return cc, nil
@@ -139,14 +141,15 @@ func (cfg *ClientConfig) setDefault(serviceName string) {
 }
 
 type clientConn struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	cfg    *ClientConfig
+	defaultCallOptions []ggrpc.CallOption
+	ctx                context.Context
+	cancel             context.CancelFunc
+	cfg                *ClientConfig
 
 	mu sync.RWMutex
 
 	conn     *ggrpc.ClientConn
-	state    remote.State
+	state    atomic.Int32
 	endpoint resolver.Endpoint
 
 	onStateChange remote.OnStateChange
@@ -189,13 +192,15 @@ func buildClientDialOptionsWithProfiles(
 		ggrpc.WithTransportCredentials(creds),
 		ggrpc.WithContextDialer(dialer),
 		ggrpc.WithConnectParams(grpcConnectParams(cfg)),
-		ggrpc.WithStatsHandler(newStatsHandlerBridge(statsHandler)),
 		ggrpc.WithDisableHealthCheck(),
 		ggrpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"pick_first":{}}]}`),
 		ggrpc.WithDefaultCallOptions(
 			ggrpc.MaxCallSendMsgSize(cfg.MaxSendMsgSize),
 			ggrpc.MaxCallRecvMsgSize(cfg.MaxRecvMsgSize),
 		),
+	}
+	if bridge := newStatsHandlerBridge(statsHandler); bridge != nil {
+		opts = append(opts, ggrpc.WithStatsHandler(bridge))
 	}
 	if cfg.Transport.Authority != "" {
 		opts = append(opts, ggrpc.WithAuthority(cfg.Transport.Authority))
@@ -257,41 +262,49 @@ func (cc *clientConn) NewStream(
 	if desc == nil {
 		desc = &stream.Desc{}
 	}
-	c := defaultCallInfo()
-	c.maxSendMessageSize = &cc.cfg.MaxSendMsgSize
-	c.maxReceiveMessageSize = &cc.cfg.MaxRecvMsgSize
-	if err := applyCallOptions(c, callOptionsFromContext(ctx)); err != nil {
-		return nil, err
-	}
-	if err := setCallInfoCodec(c); err != nil {
-		return nil, err
-	}
+	callOpts := cc.defaultCallOptions
+	if len(callOptionsFromContext(ctx)) != 0 || callOpts == nil {
+		c := defaultCallInfo()
+		c.maxSendMessageSize = &cc.cfg.MaxSendMsgSize
+		c.maxReceiveMessageSize = &cc.cfg.MaxRecvMsgSize
+		if err := applyCallOptions(c, callOptionsFromContext(ctx)); err != nil {
+			return nil, err
+		}
+		if err := setCallInfoCodec(c); err != nil {
+			return nil, err
+		}
 
-	callOpts := []ggrpc.CallOption{
-		ggrpc.MaxCallSendMsgSize(*c.maxSendMessageSize),
-		ggrpc.MaxCallRecvMsgSize(*c.maxReceiveMessageSize),
-	}
-	if c.contentSubtype != "" {
-		callOpts = append(callOpts, ggrpc.CallContentSubtype(c.contentSubtype))
-	}
-	if c.forceCodec && c.codec != nil {
-		callOpts = append(callOpts, ggrpc.ForceCodecV2(grpcCodecV2ForLocal(c.codec)))
-	}
-	if cc.cfg.Compressor != "" && cc.cfg.Compressor != encoding.Identity {
-		callOpts = append(callOpts, ggrpc.UseCompressor(cc.cfg.Compressor))
+		callOpts = []ggrpc.CallOption{
+			ggrpc.MaxCallSendMsgSize(*c.maxSendMessageSize),
+			ggrpc.MaxCallRecvMsgSize(*c.maxReceiveMessageSize),
+		}
+		if c.contentSubtype != "" {
+			callOpts = append(callOpts, ggrpc.CallContentSubtype(c.contentSubtype))
+		}
+		if c.forceCodec && c.codec != nil {
+			callOpts = append(callOpts, ggrpc.ForceCodecV2(grpcCodecV2ForLocal(c.codec)))
+		}
+		if cc.cfg.Compressor != "" && cc.cfg.Compressor != encoding.Identity {
+			callOpts = append(callOpts, ggrpc.UseCompressor(cc.cfg.Compressor))
+		}
+
 	}
 
 	if md, ok := metadata.FromOutContext(ctx); ok {
 		ctx = gmetadata.NewOutgoingContext(ctx, toGRPCMetadata(md))
 	}
 
-	grpcStream, err := cc.conn.NewStream(
-		ctx,
-		&ggrpc.StreamDesc{
+	grpcDesc := &defaultUnaryStreamDesc
+	if desc.StreamName != "" || desc.ServerStreams || desc.ClientStreams {
+		grpcDesc = &ggrpc.StreamDesc{
 			StreamName:    desc.StreamName,
 			ServerStreams: desc.ServerStreams,
 			ClientStreams: desc.ClientStreams,
-		},
+		}
+	}
+	grpcStream, err := cc.conn.NewStream(
+		ctx,
+		grpcDesc,
 		method,
 		callOpts...,
 	)
@@ -306,7 +319,7 @@ func (cc *clientConn) NewStream(
 
 func (cc *clientConn) Close() error {
 	cc.mu.Lock()
-	if cc.state == remote.Shutdown {
+	if cc.State() == remote.Shutdown {
 		cc.mu.Unlock()
 		return errors.New("remote client closed")
 	}
@@ -322,9 +335,7 @@ func (cc *clientConn) Protocol() string {
 }
 
 func (cc *clientConn) State() remote.State {
-	cc.mu.RLock()
-	defer cc.mu.RUnlock()
-	return cc.state
+	return remote.State(cc.state.Load())
 }
 
 func (cc *clientConn) Connect() {
@@ -332,8 +343,8 @@ func (cc *clientConn) Connect() {
 }
 
 func (cc *clientConn) changeStateUnlock(s remote.State, connErr error) {
-	state := cc.state
-	cc.state = s
+	state := cc.State()
+	cc.state.Store(int32(s))
 	if state != s && s != remote.Shutdown && cc.onStateChange != nil {
 		cc.onStateChange(remote.ClientState{
 			Endpoint:        cc.endpoint,
@@ -390,3 +401,16 @@ func (cs *clientStream) RecvMsg(m interface{}) error {
 	}
 	return nil
 }
+
+func defaultGRPCCallOptions(cfg *ClientConfig) []ggrpc.CallOption {
+	opts := []ggrpc.CallOption{
+		ggrpc.MaxCallSendMsgSize(cfg.MaxSendMsgSize),
+		ggrpc.MaxCallRecvMsgSize(cfg.MaxRecvMsgSize),
+	}
+	if cfg.Compressor != "" && cfg.Compressor != encoding.Identity {
+		opts = append(opts, ggrpc.UseCompressor(cfg.Compressor))
+	}
+	return opts
+}
+
+var defaultUnaryStreamDesc ggrpc.StreamDesc

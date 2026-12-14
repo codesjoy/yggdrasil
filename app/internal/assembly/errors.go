@@ -153,7 +153,8 @@ func WrapStageError(stage string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if structured, ok := err.(*yassembly.Error); ok {
+	var structured *yassembly.Error
+	if errors.As(err, &structured) {
 		if structured.Stage == "" {
 			structured.Stage = stage
 		}

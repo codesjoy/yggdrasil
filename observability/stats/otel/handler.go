@@ -16,6 +16,7 @@ package otel
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -41,6 +42,8 @@ type rpcContext struct {
 	requests         int64
 	responses        int64
 	metricAttrs      []attribute.KeyValue
+	span             trace.Span
+	method           *methodEntry
 }
 
 var (
@@ -61,7 +64,8 @@ type handler struct {
 	rpcResponsesPerRPC metric.Int64Histogram
 	propagator         propagation.TextMapPropagator
 
-	server bool
+	server  bool
+	methods *methodCache
 }
 
 func newHandler(isSvr bool) handler {
@@ -108,6 +112,7 @@ func newHandlerWithRuntime(cfg *Config, isSvr bool, runtime HandlerRuntime) hand
 		tracer:     tracer,
 		propagator: propagator,
 		server:     isSvr,
+		methods:    &methodCache{},
 	}
 	meter := meterProvider.Meter("github.com/codesjoy/yggdrasil/v3",
 		metric.WithInstrumentationVersion("yggdrasil"),
@@ -207,15 +212,14 @@ func (h *handler) TagRPC(ctx context.Context, info stats.RPCTagInfo) context.Con
 	if h.server {
 		ctx = extract(ctx, h.propagator)
 	}
-	spanName, attrs := parseFullMethod(info.GetFullMethod())
-	attrs = append(attrs, semconv.RPCSystemKey.String("yggdrasil"))
-	kind := trace.SpanKindClient
-	if h.server {
-		kind = trace.SpanKindServer
-		ctx = trace.ContextWithRemoteSpanContext(ctx, trace.SpanContextFromContext(ctx))
-	}
-	ctx, _ = h.tracer.Start(ctx, spanName, trace.WithSpanKind(kind), trace.WithAttributes(attrs...))
-	ctx = context.WithValue(ctx, rpcContextKey{}, &rpcContext{metricAttrs: attrs})
+	entry := h.method(info.GetFullMethod())
+	var span trace.Span
+	ctx, span = h.tracer.Start(ctx, entry.name, entry.startView...)
+	ctx = context.WithValue(
+		ctx,
+		rpcContextKey{},
+		&rpcContext{metricAttrs: entry.attrsView, span: span, method: entry},
+	)
 	if h.server {
 		return ctx
 	}
@@ -238,10 +242,18 @@ func (*handler) HandleChannel(context.Context, stats.ChanStats) {}
 func (h *handler) handleRPC(ctx context.Context, rs stats.RPCStats, isServer bool) {
 	span := trace.SpanFromContext(ctx)
 	rctx, _ := ctx.Value(rpcContextKey{}).(*rpcContext)
-	var metricAttrs []attribute.KeyValue
+	var attrs []attribute.KeyValue
+	var payloadOptions []metric.RecordOption
 	if rctx != nil {
-		metricAttrs = make([]attribute.KeyValue, 0, len(rctx.metricAttrs)+1)
-		metricAttrs = append(metricAttrs, rctx.metricAttrs...)
+		if rctx.span != nil {
+			span = rctx.span
+		}
+		attrs = rctx.metricAttrs
+		if rctx.method != nil {
+			payloadOptions = rctx.method.payloadView
+		} else {
+			payloadOptions = []metric.RecordOption{metric.WithAttributes(attrs...)}
+		}
 	}
 	var messageID int64
 	switch rs := rs.(type) {
@@ -255,7 +267,7 @@ func (h *handler) handleRPC(ctx context.Context, rs stats.RPCStats, isServer boo
 					h.rpcResponseSize.Record(
 						ctx,
 						int64(rs.GetTransportSize()),
-						metric.WithAttributes(metricAttrs...),
+						payloadOptions...,
 					)
 				}
 			} else {
@@ -264,13 +276,13 @@ func (h *handler) handleRPC(ctx context.Context, rs stats.RPCStats, isServer boo
 					h.rpcRequestSize.Record(
 						ctx,
 						int64(rs.GetTransportSize()),
-						metric.WithAttributes(metricAttrs...),
+						payloadOptions...,
 					)
 				}
 			}
 		}
 
-		if h.cfg.ReceivedEvent {
+		if h.cfg.ReceivedEvent && span.IsRecording() {
 			span.AddEvent("message",
 				trace.WithAttributes(
 					semconv.MessageTypeReceived,
@@ -289,7 +301,7 @@ func (h *handler) handleRPC(ctx context.Context, rs stats.RPCStats, isServer boo
 					h.rpcRequestSize.Record(
 						ctx,
 						int64(rs.GetTransportSize()),
-						metric.WithAttributes(metricAttrs...),
+						payloadOptions...,
 					)
 				}
 			} else {
@@ -298,13 +310,13 @@ func (h *handler) handleRPC(ctx context.Context, rs stats.RPCStats, isServer boo
 					h.rpcResponseSize.Record(
 						ctx,
 						int64(rs.GetTransportSize()),
-						metric.WithAttributes(metricAttrs...),
+						payloadOptions...,
 					)
 				}
 			}
 		}
 
-		if h.cfg.SentEvent {
+		if h.cfg.SentEvent && span.IsRecording() {
 			span.AddEvent("message",
 				trace.WithAttributes(
 					semconv.MessageTypeSent,
@@ -337,27 +349,39 @@ func (h *handler) handleRPC(ctx context.Context, rs stats.RPCStats, isServer boo
 		span.SetAttributes(rpcStatusAttr)
 		span.End()
 
-		metricAttrs = append(metricAttrs, rpcStatusAttr)
+		statusCode := rpcStatusAttr.Value.AsInt64()
+		var endOptions []metric.RecordOption
+		if h.cfg.EnableMetrics {
+			if rctx != nil && rctx.method != nil {
+				endOptions = rctx.method.endOptions(statusCode)
+			}
+			if len(endOptions) == 0 {
+				endAttrs := make([]attribute.KeyValue, 0, len(attrs)+1)
+				endAttrs = append(endAttrs, attrs...)
+				endAttrs = append(endAttrs, rpcStatusAttr)
+				endOptions = []metric.RecordOption{metric.WithAttributes(endAttrs...)}
+			}
+		}
 
 		// Use floating point division here for higher precision (instead of Millisecond method).
 		elapsedTime := float64(rs.GetEndTime().Sub(rs.GetBeginTime())) / float64(time.Millisecond)
 
 		if h.cfg.EnableMetrics && h.rpcDuration != nil {
-			h.rpcDuration.Record(ctx, elapsedTime, metric.WithAttributes(metricAttrs...))
+			h.rpcDuration.Record(ctx, elapsedTime, endOptions...)
 		}
 		if h.cfg.EnableMetrics && rctx != nil {
 			if h.rpcRequestsPerRPC != nil {
 				h.rpcRequestsPerRPC.Record(
 					ctx,
 					atomic.LoadInt64(&rctx.requests),
-					metric.WithAttributes(metricAttrs...),
+					endOptions...,
 				)
 			}
 			if h.rpcResponsesPerRPC != nil {
 				h.rpcResponsesPerRPC.Record(
 					ctx,
 					atomic.LoadInt64(&rctx.responses),
-					metric.WithAttributes(metricAttrs...),
+					endOptions...,
 				)
 			}
 		}
@@ -378,4 +402,123 @@ func serverStatus(st *status.Status) (codes.Code, string) {
 	default:
 		return codes.Unset, ""
 	}
+}
+
+const methodCacheLimit = 4096
+
+const methodCacheInitialCapacity = 8
+
+type methodCache struct {
+	mu       sync.RWMutex
+	firstKey string
+	first    *methodEntry
+	entries  map[string]*methodEntry
+}
+
+type methodEntry struct {
+	name        string
+	attrs       [3]attribute.KeyValue
+	attrsView   []attribute.KeyValue
+	start       [2]trace.SpanStartOption
+	startView   []trace.SpanStartOption
+	payload     [1]metric.RecordOption
+	payloadView []metric.RecordOption
+	end         [17]lazyRecordOptions
+	cacheable   bool
+	metrics     bool
+}
+
+type lazyRecordOptions struct {
+	once   sync.Once
+	ready  atomic.Bool
+	values []metric.RecordOption
+}
+
+func (e *methodEntry) endOptions(status int64) []metric.RecordOption {
+	if e == nil || !e.cacheable || !e.metrics || status < 0 || status >= int64(len(e.end)) {
+		return nil
+	}
+	slot := &e.end[status]
+	if slot.ready.Load() {
+		return slot.values
+	}
+	slot.once.Do(func() {
+		endAttrs := make([]attribute.KeyValue, len(e.attrsView)+1)
+		copy(endAttrs, e.attrsView)
+		endAttrs[len(e.attrsView)] = codeKey.Int(int(status))
+		slot.values = []metric.RecordOption{metric.WithAttributes(endAttrs...)}
+		slot.ready.Store(true)
+	})
+	return slot.values
+}
+
+func (h *handler) method(fullMethod string) *methodEntry {
+	cache := h.methods
+	cache.mu.RLock()
+	if cache.first != nil && cache.firstKey == fullMethod {
+		entry := cache.first
+		cache.mu.RUnlock()
+		return entry
+	}
+	if cache.entries != nil {
+		if entry := cache.entries[fullMethod]; entry != nil {
+			cache.mu.RUnlock()
+			return entry
+		}
+	}
+	cache.mu.RUnlock()
+
+	entry := &methodEntry{
+		cacheable: h.cfg.EnableMetrics,
+		metrics:   h.cfg.EnableMetrics,
+	}
+	entry.name, entry.attrsView = parseFullMethodForEntry(fullMethod, entry.attrs[:])
+	entry.attrsView[len(entry.attrsView)-1] = semconv.RPCSystemKey.String("yggdrasil")
+	kind := trace.SpanKindClient
+	if h.server {
+		kind = trace.SpanKindServer
+	}
+	entry.startView = entry.start[:]
+	entry.startView[0] = trace.WithSpanKind(kind)
+	entry.startView[1] = trace.WithAttributes(entry.attrsView...)
+	entry.payloadView = entry.payload[:]
+	entry.payloadView[0] = metric.WithAttributes(entry.attrsView...)
+
+	cache.mu.Lock()
+	stored := false
+	reused := false
+	switch {
+	case cache.first == nil:
+		cache.firstKey = fullMethod
+		cache.first = entry
+		stored = true
+	case cache.firstKey == fullMethod:
+		entry = cache.first
+		reused = true
+	default:
+		if cache.entries == nil {
+			cache.entries = make(map[string]*methodEntry, methodCacheInitialCapacity)
+			cache.entries[cache.firstKey] = cache.first
+		}
+		if previous := cache.entries[fullMethod]; previous != nil {
+			entry = previous
+			reused = true
+		} else if len(cache.entries) < methodCacheLimit {
+			cache.entries[fullMethod] = entry
+			stored = true
+		}
+	}
+	cache.mu.Unlock()
+	if !stored && !reused {
+		entry.cacheable = false
+	}
+	return entry
+}
+
+func parseFullMethodForEntry(
+	fullMethod string,
+	attrs []attribute.KeyValue,
+) (string, []attribute.KeyValue) {
+	name, count := parseFullMethodInto(fullMethod, attrs)
+	return name, attrs[:count+1]
 }

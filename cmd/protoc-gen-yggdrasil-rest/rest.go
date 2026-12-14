@@ -47,10 +47,6 @@ const (
 	codePkg = protogen.GoImportPath("google.golang.org/genproto/googleapis/rpc/code")
 )
 
-// methodSets tracks the per-method-name counter used to disambiguate overloaded
-// handlers when the same RPC is bound to multiple HTTP routes.
-var methodSets = make(map[string]int)
-
 // generateFiles generates a _rest.pb.go file containing yggdrasil errors definitions.
 func generateFiles(gen *protogen.Plugin, file *protogen.File) error {
 	pass := false
@@ -178,6 +174,7 @@ func buildMethod(sd *serviceDesc, g *protogen.GeneratedFile, method *protogen.Me
 		if item == nil {
 			continue
 		}
+		item.Num = nextMethodNumber(sd, item.Name)
 		sd.Methods = append(sd.Methods, item)
 	}
 	item, err := buildHTTPRule(g, method, rule)
@@ -187,6 +184,7 @@ func buildMethod(sd *serviceDesc, g *protogen.GeneratedFile, method *protogen.Me
 	if item == nil {
 		return nil
 	}
+	item.Num = nextMethodNumber(sd, item.Name)
 	sd.Methods = append(sd.Methods, item)
 	return nil
 }
@@ -312,12 +310,8 @@ func buildMethodDesc(
 	m *protogen.Method,
 	method, path string,
 ) (*methodDesc, error) {
-	// Increment the overload counter after this function returns so that
-	// the next call with the same GoName gets a higher Num value.
-	defer func() { methodSets[m.GoName]++ }()
 	desc := &methodDesc{
 		Name:    m.GoName,
-		Num:     methodSets[m.GoName],
 		Request: g.QualifiedGoIdent(m.Input.GoIdent),
 		Method:  method,
 	}
@@ -542,3 +536,13 @@ func strToCamelCase(s string) string {
 }
 
 const deprecationComment = "// Deprecated: Do not use."
+
+func nextMethodNumber(sd *serviceDesc, name string) int {
+	count := 0
+	for _, m := range sd.Methods {
+		if m.Name == name {
+			count++
+		}
+	}
+	return count
+}

@@ -367,3 +367,27 @@ yggdrasil:
       server:
         address: ":9090"
 ```
+
+
+## Metadata and Telemetry Ownership
+
+`metadata.WithOutContext` retains its append semantics. Use
+`metadata.OverrideOutContext(ctx, delta)` to replace matching keys with copied
+values while retaining other business keys. An empty delta returns the original
+context. OTel propagation injects only its delta, so business values are retained,
+trace fields are replaced, and repeated injection does not duplicate values.
+`FromInContext` and `FromOutContext` still return isolated copies.
+
+Foundation binds App-local logging, tracer/meter providers, propagators, and stats
+before connectivity constructs transport providers. User-supplied providers with
+built-in names retain their own behavior. A framework NoOp stats handler omits the
+gRPC bridge; a custom handler is always preserved. OTel method caches are bounded
+to 1,024 entries per handler, with ordinary decoding and metric recording beyond
+the limit. Nonstandard status codes retain their numeric value.
+
+REST outgoing header/trailer allowlists and HTTP metadata prefixes match header
+names without case sensitivity. JSONPb Marshal writes protobuf messages directly;
+Unmarshal retains first-value decoding, trailing-data behavior, and `io.EOF` for
+whitespace-only input. MIME fast paths accept complete known forms; other values
+still use MIME parsing. Invalid forced template versions report
+`ErrTemplateVersionNotFound` instead of silently selecting an empty template.

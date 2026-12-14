@@ -162,10 +162,12 @@ func cloneNestedMap(src map[string]map[string]any) map[string]map[string]any {
 }
 
 func dedupStrings(values []string) []string {
-	values = slices.DeleteFunc(values, func(item string) bool { return item == "" })
 	seen := map[string]struct{}{}
 	out := make([]string, 0, len(values))
 	for _, item := range values {
+		if item == "" {
+			continue
+		}
 		if _, ok := seen[item]; ok {
 			continue
 		}

@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/codesjoy/yggdrasil/v3/capabilities"
 	"github.com/codesjoy/yggdrasil/v3/discovery/resolver"
 	"github.com/codesjoy/yggdrasil/v3/observability/logger"
 	"github.com/codesjoy/yggdrasil/v3/observability/stats"
@@ -203,18 +204,7 @@ func normalizeOrderList(items []string) []string {
 	if len(items) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(items))
-	seen := map[string]struct{}{}
-	for _, item := range items {
-		if item == "" {
-			continue
-		}
-		if _, ok := seen[item]; ok {
-			continue
-		}
-		seen[item] = struct{}{}
-		out = append(out, item)
-	}
+	out := dedupStrings(items)
 	if len(out) == 0 {
 		return nil
 	}
@@ -253,20 +243,20 @@ func normalizeExtensionOrderList(raw any) ([]string, bool) {
 // resolved settings.
 func CompileCapabilityBindings(resolved Resolved) map[string][]string {
 	out := map[string][]string{}
-	out["observability.logger.handler"] = sortedHandlerTypes(resolved.Logging.Handlers)
-	out["observability.logger.writer"] = sortedWriterTypes(resolved.Logging.Writers)
+	out[capabilities.LoggerHandlerSpec.Name] = sortedHandlerTypes(resolved.Logging.Handlers)
+	out[capabilities.LoggerWriterSpec.Name] = sortedWriterTypes(resolved.Logging.Writers)
 	if resolved.Telemetry.Tracer != "" {
-		out["observability.otel.tracer_provider"] = []string{resolved.Telemetry.Tracer}
+		out[capabilities.TracerProviderSpec.Name] = []string{resolved.Telemetry.Tracer}
 	}
 	if resolved.Telemetry.Meter != "" {
-		out["observability.otel.meter_provider"] = []string{resolved.Telemetry.Meter}
+		out[capabilities.MeterProviderSpec.Name] = []string{resolved.Telemetry.Meter}
 	}
 	statsNames := dedupStrings(append(
 		stats.ParseHandlerNames(resolved.Telemetry.Stats.Server),
 		stats.ParseHandlerNames(resolved.Telemetry.Stats.Client)...,
 	))
 	if len(statsNames) > 0 {
-		out["observability.stats.handler"] = statsNames
+		out[capabilities.StatsHandlerSpec.Name] = statsNames
 	}
 	securityTypes := map[string]struct{}{}
 	for _, spec := range resolved.Transports.SecurityProfiles {
@@ -276,19 +266,19 @@ func CompileCapabilityBindings(resolved Resolved) map[string][]string {
 		securityTypes[spec.Type] = struct{}{}
 	}
 	if len(securityTypes) > 0 {
-		out["security.profile.provider"] = slices.Sorted(maps.Keys(securityTypes))
+		out[capabilities.SecurityProfileProviderSpec.Name] = slices.Sorted(maps.Keys(securityTypes))
 	}
 	if resolved.Transports.Rest != nil {
 		schemes := slices.Clone(resolved.Transports.Rest.Marshaler.Support)
 		if len(schemes) == 0 {
 			schemes = []string{"jsonpb"}
 		}
-		out["marshaler.scheme"] = dedupStrings(schemes)
+		out[capabilities.MarshalerSchemeSpec.Name] = dedupStrings(schemes)
 	}
 
 	serverProtocols := dedupStrings(append([]string(nil), resolved.Server.Transports...))
 	if len(serverProtocols) > 0 {
-		out["transport.server.provider"] = serverProtocols
+		out[capabilities.TransportServerProviderSpec.Name] = serverProtocols
 	}
 
 	clientProtocols := []string{grpcprotocol.Protocol, rpchttp.Protocol}
@@ -299,12 +289,12 @@ func CompileCapabilityBindings(resolved Resolved) map[string][]string {
 			}
 		}
 	}
-	out["transport.client.provider"] = dedupStrings(clientProtocols)
+	out[capabilities.TransportClientProviderSpec.Name] = dedupStrings(clientProtocols)
 
-	out["rpc.interceptor.unary_server"] = dedupStrings(
+	out[capabilities.UnaryServerInterceptorSpec.Name] = dedupStrings(
 		append([]string(nil), resolved.Server.Interceptors.Unary...),
 	)
-	out["rpc.interceptor.stream_server"] = dedupStrings(
+	out[capabilities.StreamServerInterceptorSpec.Name] = dedupStrings(
 		append([]string(nil), resolved.Server.Interceptors.Stream...),
 	)
 	clientUnary := append(
@@ -317,8 +307,8 @@ func CompileCapabilityBindings(resolved Resolved) map[string][]string {
 		clientUnary = append(clientUnary, cfg.Interceptors.Unary...)
 		clientStream = append(clientStream, cfg.Interceptors.Stream...)
 	}
-	out["rpc.interceptor.unary_client"] = dedupStrings(clientUnary)
-	out["rpc.interceptor.stream_client"] = dedupStrings(clientStream)
+	out[capabilities.UnaryClientInterceptorSpec.Name] = dedupStrings(clientUnary)
+	out[capabilities.StreamClientInterceptorSpec.Name] = dedupStrings(clientStream)
 
 	restMiddlewares := []string{"marshaler"}
 	if resolved.Transports.Rest != nil {
@@ -326,10 +316,10 @@ func CompileCapabilityBindings(resolved Resolved) map[string][]string {
 		restMiddlewares = append(restMiddlewares, resolved.Transports.Rest.Middleware.RPC...)
 		restMiddlewares = append(restMiddlewares, resolved.Transports.Rest.Middleware.Web...)
 	}
-	out["transport.rest.middleware"] = dedupStrings(restMiddlewares)
+	out[capabilities.RESTMiddlewareSpec.Name] = dedupStrings(restMiddlewares)
 
 	if resolved.Discovery.Registry.Type != "" {
-		out["discovery.registry.provider"] = []string{resolved.Discovery.Registry.Type}
+		out[capabilities.RegistryProviderSpec.Name] = []string{resolved.Discovery.Registry.Type}
 	}
 	resolverTypes := make([]string, 0, len(resolved.Discovery.Resolvers))
 	for _, spec := range resolved.Discovery.Resolvers {
@@ -338,7 +328,7 @@ func CompileCapabilityBindings(resolved Resolved) map[string][]string {
 		}
 		resolverTypes = append(resolverTypes, spec.Type)
 	}
-	out["discovery.resolver.provider"] = dedupStrings(resolverTypes)
+	out[capabilities.ResolverProviderSpec.Name] = dedupStrings(resolverTypes)
 
 	balancerTypes := []string{balancer.DefaultBalancerType}
 	for _, spec := range resolved.Balancers.Defaults {
@@ -353,7 +343,7 @@ func CompileCapabilityBindings(resolved Resolved) map[string][]string {
 			}
 		}
 	}
-	out["transport.balancer.provider"] = dedupStrings(balancerTypes)
+	out[capabilities.BalancerProviderSpec.Name] = dedupStrings(balancerTypes)
 	return out
 }
 
@@ -370,54 +360,54 @@ func compileDeclaredCapabilityBindings(fw Framework) map[string][]string {
 	}
 
 	for _, spec := range fw.Observability.Logging.Handlers {
-		add("observability.logger.handler", normalizedHandlerType(spec.Type))
+		add(capabilities.LoggerHandlerSpec.Name, normalizedHandlerType(spec.Type))
 	}
 	for _, spec := range fw.Observability.Logging.Writers {
-		add("observability.logger.writer", spec.Type)
+		add(capabilities.LoggerWriterSpec.Name, spec.Type)
 	}
-	add("observability.otel.tracer_provider", fw.Observability.Telemetry.Tracer)
-	add("observability.otel.meter_provider", fw.Observability.Telemetry.Meter)
+	add(capabilities.TracerProviderSpec.Name, fw.Observability.Telemetry.Tracer)
+	add(capabilities.MeterProviderSpec.Name, fw.Observability.Telemetry.Meter)
 	add(
-		"observability.stats.handler",
+		capabilities.StatsHandlerSpec.Name,
 		stats.ParseHandlerNames(fw.Observability.Telemetry.Stats.Server)...,
 	)
 	add(
-		"observability.stats.handler",
+		capabilities.StatsHandlerSpec.Name,
 		stats.ParseHandlerNames(fw.Observability.Telemetry.Stats.Client)...,
 	)
 	for _, spec := range fw.Transports.Security.Profiles {
-		add("security.profile.provider", spec.Type)
+		add(capabilities.SecurityProfileProviderSpec.Name, spec.Type)
 	}
 	if fw.Transports.HTTP.Rest != nil {
-		add("marshaler.scheme", fw.Transports.HTTP.Rest.Marshaler.Support...)
+		add(capabilities.MarshalerSchemeSpec.Name, fw.Transports.HTTP.Rest.Marshaler.Support...)
 		add(
-			"transport.rest.middleware",
+			capabilities.RESTMiddlewareSpec.Name,
 			fw.Transports.HTTP.Rest.Middleware.All...,
 		)
 		add(
-			"transport.rest.middleware",
+			capabilities.RESTMiddlewareSpec.Name,
 			fw.Transports.HTTP.Rest.Middleware.RPC...,
 		)
 		add(
-			"transport.rest.middleware",
+			capabilities.RESTMiddlewareSpec.Name,
 			fw.Transports.HTTP.Rest.Middleware.Web...,
 		)
 	}
-	add("transport.server.provider", fw.Server.Transports...)
+	add(capabilities.TransportServerProviderSpec.Name, fw.Server.Transports...)
 	addClientEndpointProtocols(fw.Clients, add)
-	add("rpc.interceptor.unary_server", fw.Server.Interceptors.Unary...)
-	add("rpc.interceptor.stream_server", fw.Server.Interceptors.Stream...)
+	add(capabilities.UnaryServerInterceptorSpec.Name, fw.Server.Interceptors.Unary...)
+	add(capabilities.StreamServerInterceptorSpec.Name, fw.Server.Interceptors.Stream...)
 	addClientInterceptorValues(fw.Clients, add)
-	add("discovery.registry.provider", fw.Discovery.Registry.Type)
+	add(capabilities.RegistryProviderSpec.Name, fw.Discovery.Registry.Type)
 	for _, spec := range fw.Discovery.Resolvers {
-		add("discovery.resolver.provider", spec.Type)
+		add(capabilities.ResolverProviderSpec.Name, spec.Type)
 	}
 	for _, spec := range fw.Balancers.Defaults {
-		add("transport.balancer.provider", spec.Type)
+		add(capabilities.BalancerProviderSpec.Name, spec.Type)
 	}
 	for _, specs := range fw.Balancers.Services {
 		for _, spec := range specs {
-			add("transport.balancer.provider", spec.Type)
+			add(capabilities.BalancerProviderSpec.Name, spec.Type)
 		}
 	}
 
@@ -433,14 +423,14 @@ func addClientEndpointProtocols(
 	add func(string, ...string),
 ) {
 	for _, endpoint := range clients.Defaults.Remote.Endpoints {
-		add("transport.client.provider", endpoint.Protocol)
+		add(capabilities.TransportClientProviderSpec.Name, endpoint.Protocol)
 	}
 	addEndpoints := func(endpoints *[]resolver.BaseEndpoint) {
 		if endpoints == nil {
 			return
 		}
 		for _, endpoint := range *endpoints {
-			add("transport.client.provider", endpoint.Protocol)
+			add(capabilities.TransportClientProviderSpec.Name, endpoint.Protocol)
 		}
 	}
 	for _, service := range clients.Services {
@@ -454,17 +444,17 @@ func addClientInterceptorValues(
 	clients Clients,
 	add func(string, ...string),
 ) {
-	add("rpc.interceptor.unary_client", clients.Defaults.Interceptors.Unary...)
-	add("rpc.interceptor.stream_client", clients.Defaults.Interceptors.Stream...)
+	add(capabilities.UnaryClientInterceptorSpec.Name, clients.Defaults.Interceptors.Unary...)
+	add(capabilities.StreamClientInterceptorSpec.Name, clients.Defaults.Interceptors.Stream...)
 	addInterceptors := func(interceptors *interceptorConfigOverlay) {
 		if interceptors == nil {
 			return
 		}
 		if interceptors.Unary != nil {
-			add("rpc.interceptor.unary_client", (*interceptors.Unary)...)
+			add(capabilities.UnaryClientInterceptorSpec.Name, (*interceptors.Unary)...)
 		}
 		if interceptors.Stream != nil {
-			add("rpc.interceptor.stream_client", (*interceptors.Stream)...)
+			add(capabilities.StreamClientInterceptorSpec.Name, (*interceptors.Stream)...)
 		}
 	}
 	for _, service := range clients.Services {

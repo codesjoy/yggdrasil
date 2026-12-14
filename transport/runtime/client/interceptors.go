@@ -30,33 +30,35 @@ func (c *client) initInterceptor() error {
 	streamNames = dedupStableStrings(
 		slices.DeleteFunc(streamNames, func(s string) bool { return s == "" }),
 	)
+	var unary interceptor.UnaryClientInterceptor
+	var streaming interceptor.StreamClientInterceptor
+	var err error
 	if strict, ok := c.runtime.(interface {
-		BuildUnaryClientInterceptorE(
-			string,
-			[]string,
-		) (interceptor.UnaryClientInterceptor, error)
-		BuildStreamClientInterceptorE(
-			string,
-			[]string,
-		) (interceptor.StreamClientInterceptor, error)
+		BuildUnaryClientInterceptorE(string, []string) (interceptor.UnaryClientInterceptor, error)
+		BuildStreamClientInterceptorE(string, []string) (interceptor.StreamClientInterceptor, error)
 	}); ok {
-		unary, err := strict.BuildUnaryClientInterceptorE(c.appName, unaryNames)
-		if err != nil {
-			return err
+		if len(unaryNames) > 0 {
+			unary, err = strict.BuildUnaryClientInterceptorE(c.appName, unaryNames)
+			if err != nil {
+				return err
+			}
 		}
-		streamInterceptor, err := strict.BuildStreamClientInterceptorE(
-			c.appName,
-			streamNames,
-		)
-		if err != nil {
-			return err
+		if len(streamNames) > 0 {
+			streaming, err = strict.BuildStreamClientInterceptorE(c.appName, streamNames)
+			if err != nil {
+				return err
+			}
 		}
-		c.unaryInterceptor = unary
-		c.streamInterceptor = streamInterceptor
-		return nil
+	} else {
+		if len(unaryNames) > 0 {
+			unary = c.runtime.BuildUnaryClientInterceptor(c.appName, unaryNames)
+		}
+		if len(streamNames) > 0 {
+			streaming = c.runtime.BuildStreamClientInterceptor(c.appName, streamNames)
+		}
 	}
-	c.unaryInterceptor = c.runtime.BuildUnaryClientInterceptor(c.appName, unaryNames)
-	c.streamInterceptor = c.runtime.BuildStreamClientInterceptor(c.appName, streamNames)
+	c.unaryInterceptor = unary
+	c.streamInterceptor = streaming
 	return nil
 }
 

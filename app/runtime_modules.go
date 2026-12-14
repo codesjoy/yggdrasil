@@ -145,7 +145,7 @@ func (statsOtelCapabilityModule) ConfigPath() string {
 
 func (statsOtelCapabilityModule) Capabilities() []module.Capability {
 	return appendSortedCapabilities(nil, statsHandlerCapabilitySpec, map[string]any{
-		"otel": statsotel.BuiltinHandlerBuilder(),
+		"otel": statsotel.BuiltinHandlerBuilderWithConfig(statsotel.Config{}),
 	})
 }
 
@@ -278,6 +278,9 @@ func (m foundationRuntimeModule) Init(context.Context, config.View) error {
 	if err != nil {
 		return err
 	}
+	if err := m.app.applyRuntimeAdapters(next); err != nil {
+		return err
+	}
 	m.app.commitFoundationSnapshot(next)
 	return nil
 }
@@ -289,6 +292,18 @@ func (m foundationRuntimeModule) PrepareReload(
 	next, err := m.app.buildFoundationRuntimeSnapshot()
 	if err != nil {
 		return nil, err
+	}
+	current := m.app.currentRuntimeSnapshot()
+	if current != nil {
+		if err := m.app.configureSnapshotLogging(next); err != nil {
+			return nil, err
+		}
+		next.TracerProvider = current.TracerProvider
+		next.MeterProvider = current.MeterProvider
+		next.TextMapPropagator = current.TextMapPropagator
+		next.ServerStats = current.ServerStats
+		next.ClientStats = current.ClientStats
+		next.StatsHandlerBuilders = current.StatsHandlerBuilders
 	}
 	m.app.stageFoundationSnapshot(next)
 	return &foundationRuntimeCommitter{app: m.app, next: next}, nil
@@ -392,6 +407,9 @@ type connectivityRuntimeCommitter struct {
 func (c connectivityRuntimeCommitter) Commit(context.Context) error {
 	if c.app == nil {
 		return nil
+	}
+	if c.restartRequired {
+		return reloadRequiresRestartError("connectivity.runtime")
 	}
 	if err := c.app.activateRuntimeAdapters(c.preparedAdapters); err != nil {
 		return err

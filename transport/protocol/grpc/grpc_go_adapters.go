@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"reflect"
 	"strings"
 	"time"
 
@@ -360,7 +361,7 @@ type statsHandlerBridge struct {
 }
 
 func newStatsHandlerBridge(handler ystats.Handler) gstats.Handler {
-	if handler == nil {
+	if handler == nil || reflect.TypeOf(handler) == reflect.TypeOf(ystats.NoOpHandler) {
 		return nil
 	}
 	return &statsHandlerBridge{handler: handler}

@@ -16,6 +16,7 @@ package server
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/codesjoy/yggdrasil/v3/rpc/interceptor"
 	"github.com/codesjoy/yggdrasil/v3/transport/gateway/rest"
@@ -72,27 +73,42 @@ func newServer(runtimeSnapshot Runtime) (Server, error) {
 func (s *server) initInterceptor() error {
 	cfg := s.runtime.ServerSettings()
 	unaryNames := append([]string(nil), cfg.Interceptors.Unary...)
-	unaryNames = dedupStableStrings(unaryNames)
+	unaryNames = dedupStableStrings(
+		slices.DeleteFunc(unaryNames, func(v string) bool { return v == "" }),
+	)
 	streamNames := append([]string(nil), cfg.Interceptors.Stream...)
-	streamNames = dedupStableStrings(streamNames)
+	streamNames = dedupStableStrings(
+		slices.DeleteFunc(streamNames, func(v string) bool { return v == "" }),
+	)
+	var unary interceptor.UnaryServerInterceptor
+	var streaming interceptor.StreamServerInterceptor
+	var err error
 	if strict, ok := s.runtime.(interface {
 		BuildUnaryServerInterceptorE([]string) (interceptor.UnaryServerInterceptor, error)
 		BuildStreamServerInterceptorE([]string) (interceptor.StreamServerInterceptor, error)
 	}); ok {
-		unary, err := strict.BuildUnaryServerInterceptorE(unaryNames)
-		if err != nil {
-			return err
+		if len(unaryNames) > 0 {
+			unary, err = strict.BuildUnaryServerInterceptorE(unaryNames)
+			if err != nil {
+				return err
+			}
 		}
-		streamInterceptor, err := strict.BuildStreamServerInterceptorE(streamNames)
-		if err != nil {
-			return err
+		if len(streamNames) > 0 {
+			streaming, err = strict.BuildStreamServerInterceptorE(streamNames)
+			if err != nil {
+				return err
+			}
 		}
-		s.unaryInterceptor = unary
-		s.streamInterceptor = streamInterceptor
-		return nil
+	} else {
+		if len(unaryNames) > 0 {
+			unary = s.runtime.BuildUnaryServerInterceptor(unaryNames)
+		}
+		if len(streamNames) > 0 {
+			streaming = s.runtime.BuildStreamServerInterceptor(streamNames)
+		}
 	}
-	s.unaryInterceptor = s.runtime.BuildUnaryServerInterceptor(unaryNames)
-	s.streamInterceptor = s.runtime.BuildStreamServerInterceptor(streamNames)
+	s.unaryInterceptor = unary
+	s.streamInterceptor = streaming
 	return nil
 }
 

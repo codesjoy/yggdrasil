@@ -48,9 +48,12 @@ func PrefixMatcher(prefix string) HeaderMatcher {
 
 // ExtractMetadata returns metadata whose HTTP header names start with prefix.
 func ExtractMetadata(header http.Header, prefix string) metadata.MD {
-	out := metadata.MD{}
+	var out metadata.MD
 	for key, values := range header {
-		if strings.HasPrefix(key, prefix) {
+		if len(key) >= len(prefix) && strings.EqualFold(key[:len(prefix)], prefix) {
+			if out == nil {
+				out = make(metadata.MD)
+			}
 			out.Append(key[len(prefix):], values...)
 		}
 	}

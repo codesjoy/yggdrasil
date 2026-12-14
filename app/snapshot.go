@@ -43,8 +43,9 @@ import (
 
 // Snapshot is the immutable App-scoped runtime assembly result.
 type Snapshot struct {
-	Identity Identity
-	Resolved settings.Resolved
+	builtinStats bool
+	Identity     Identity
+	Resolved     settings.Resolved
 
 	Logger            *slog.Logger
 	RemoteLogger      *slog.Logger
@@ -106,6 +107,7 @@ func (s *Snapshot) Copy() *Snapshot {
 	identity.Metadata = identity.metadataCopy()
 	return &Snapshot{
 		Identity:                        identity,
+		builtinStats:                    s.builtinStats,
 		Resolved:                        cloneResolvedSettings(s.Resolved),
 		Logger:                          s.Logger,
 		RemoteLogger:                    s.RemoteLogger,

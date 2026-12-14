@@ -46,7 +46,7 @@ func WithInContext(ctx context.Context, md MD) context.Context {
 func FromInContext(ctx context.Context) (md MD, ok bool) {
 	md, ok = ctx.Value(inKey{}).(MD)
 	if !ok {
-		return MD{}, false
+		return nil, false
 	}
 	return md.Copy(), true
 }
@@ -60,11 +60,28 @@ func WithOutContext(ctx context.Context, md MD) context.Context {
 	return context.WithValue(ctx, outKey{}, md)
 }
 
+// OverrideOutContext replaces matching outgoing keys with isolated copies of md.
+// Keys absent from md retain their values. An empty overlay returns ctx unchanged.
+func OverrideOutContext(ctx context.Context, md MD) context.Context {
+	if len(md) == 0 {
+		return ctx
+	}
+	old, _ := ctx.Value(outKey{}).(MD)
+	merged := old.Copy()
+	if merged == nil {
+		merged = make(MD, len(md))
+	}
+	for key, values := range md {
+		merged[key] = append([]string(nil), values...)
+	}
+	return context.WithValue(ctx, outKey{}, merged)
+}
+
 // FromOutContext returns the metadata attached to the given context.
 func FromOutContext(ctx context.Context) (md MD, ok bool) {
 	md, ok = ctx.Value(outKey{}).(MD)
 	if !ok {
-		return MD{}, false
+		return nil, false
 	}
 	return md.Copy(), true
 }
@@ -94,12 +111,12 @@ func SetTrailer(ctx context.Context, md MD) error {
 func FromTrailerCtx(ctx context.Context) (md MD, ok bool) {
 	h, ok := ctx.Value(streamKey{}).(*stream)
 	if !ok {
-		return MD{}, false
+		return nil, false
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.trailer == nil {
-		return MD{}, false
+		return nil, false
 	}
 	return h.trailer.Copy(), true
 }
@@ -120,12 +137,12 @@ func SetHeader(ctx context.Context, md MD) error {
 func FromHeaderCtx(ctx context.Context) (md MD, ok bool) {
 	h, ok := ctx.Value(streamKey{}).(*stream)
 	if !ok {
-		return MD{}, false
+		return nil, false
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.header == nil {
-		return MD{}, false
+		return nil, false
 	}
 	return h.header.Copy(), true
 }

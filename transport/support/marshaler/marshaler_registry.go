@@ -83,18 +83,8 @@ func NewRegistry() *MarshalerRegistry {
 
 // GetMarshaler returns the marshaler for the request.
 func (mr *MarshalerRegistry) GetMarshaler(r *http.Request) (inbound Marshaler, outbound Marshaler) {
-	for _, acceptVal := range headerValues(r.Header[acceptHeader]) {
-		if m := mr.lookup(acceptVal); m != nil {
-			outbound = m
-			break
-		}
-	}
-	for _, contentTypeVal := range headerValues(r.Header[contentTypeHeader]) {
-		if m := mr.lookup(contentTypeVal); m != nil {
-			inbound = m
-			break
-		}
-	}
+	outbound = mr.matchHeader(r.Header[acceptHeader])
+	inbound = mr.matchHeader(r.Header[contentTypeHeader])
 	if inbound == nil {
 		inbound = defaultMarshaler
 	}
@@ -138,20 +128,15 @@ func (mr *MarshalerRegistry) lookup(value string) Marshaler {
 	return mr.mimeMap[alias]
 }
 
-func headerValues(values []string) []string {
-	if len(values) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(values))
+func (mr *MarshalerRegistry) matchHeader(values []string) Marshaler {
 	for _, value := range values {
-		for _, part := range strings.Split(value, ",") {
-			part = strings.TrimSpace(part)
-			if part != "" {
-				out = append(out, part)
+		for part := range strings.SplitSeq(value, ",") {
+			if m := mr.lookup(strings.TrimSpace(part)); m != nil {
+				return m
 			}
 		}
 	}
-	return out
+	return nil
 }
 
 func dedupStableStrings(values []string) []string {

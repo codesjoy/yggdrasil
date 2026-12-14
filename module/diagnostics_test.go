@@ -15,6 +15,7 @@
 package module
 
 import (
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -152,4 +153,71 @@ func TestDiagnostics_DoesNotCallModulesWhileHubIsLocked(t *testing.T) {
 	}
 	require.Equal(t, int32(1), reporter.calls.Load())
 	require.True(t, h.ReloadState().RestartRequired)
+}
+
+func TestDiagnosticsDependencyCycleBelongsToEachMember(t *testing.T) {
+	h := NewHub()
+	require.NoError(t, h.Use(
+		&testModule{name: "a", deps: []string{"b"}},
+		&testModule{name: "b", deps: []string{"a"}},
+		&testModule{name: "aa"},
+	))
+	require.Error(t, h.Seal())
+	diag := h.Diagnostics()
+	require.Len(t, diag.Modules, 3)
+	for _, item := range diag.Modules {
+		if item.Name == "aa" {
+			require.Empty(t, item.DependencyErrors)
+		} else {
+			require.Len(t, item.DependencyErrors, 1)
+			require.Contains(t, item.DependencyErrors[0], "cycle detected")
+		}
+	}
+}
+
+type diagnosticCapabilityModule struct {
+	name       string
+	capability Capability
+}
+
+func (m diagnosticCapabilityModule) Name() string { return m.name }
+func (m diagnosticCapabilityModule) Capabilities() []Capability {
+	return []Capability{m.capability}
+}
+
+func TestDiagnosticsTypeConflictHasStructuredOwnership(t *testing.T) {
+	h := NewHub()
+	spec := CapabilitySpec{Name: "typed.cap", Cardinality: Many, Type: reflect.TypeFor[string]()}
+	require.NoError(t, h.Use(
+		diagnosticCapabilityModule{
+			name:       "provider",
+			capability: Capability{Spec: spec, Value: "ok"},
+		},
+		diagnosticCapabilityModule{name: "invalid", capability: Capability{Spec: spec, Value: 42}},
+		diagnosticCapabilityModule{name: "provider.extra", capability: Capability{
+			Spec: CapabilitySpec{
+				Name:        "typed.cap.extra",
+				Cardinality: Many,
+				Type:        reflect.TypeFor[string](),
+			},
+			Value: "ok",
+		}},
+	))
+	require.Error(t, h.Seal())
+	diag := h.Diagnostics()
+	for _, item := range diag.Modules {
+		if item.Name == "provider.extra" {
+			require.Empty(t, item.CapabilityConflicts)
+		} else {
+			require.Len(t, item.CapabilityConflicts, 1)
+		}
+	}
+	for _, item := range diag.Capabilities {
+		if item.Spec == spec.Name {
+			require.Len(t, item.Conflicts, 1)
+			require.Contains(t, item.Conflicts[0], "value type")
+		} else {
+			require.Empty(t, item.Conflicts)
+		}
+	}
 }

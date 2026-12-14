@@ -22,6 +22,7 @@ import (
 
 	internalassembly "github.com/codesjoy/yggdrasil/v3/app/internal/assembly"
 	yassembly "github.com/codesjoy/yggdrasil/v3/assembly"
+	"github.com/codesjoy/yggdrasil/v3/config"
 	"github.com/codesjoy/yggdrasil/v3/internal/settings"
 	"github.com/codesjoy/yggdrasil/v3/module"
 	"github.com/codesjoy/yggdrasil/v3/transport/runtime/server"
@@ -59,6 +60,13 @@ func (a *App) plannedModules() []module.Module {
 }
 
 func (a *App) assemblyInputWithResolvedLocked(resolved settings.Resolved) yassembly.Input {
+	return a.assemblyInputWithSnapshot(resolved, a.opts.configManager.Snapshot())
+}
+
+func (a *App) assemblyInputWithSnapshot(
+	resolved settings.Resolved,
+	snapshot config.Snapshot,
+) yassembly.Input {
 	if a.opts.mode != "" {
 		resolved.Mode = a.opts.mode
 	}
@@ -82,7 +90,7 @@ func (a *App) assemblyInputWithResolvedLocked(resolved settings.Resolved) yassem
 			Metadata:  a.identity.MetadataCopy(),
 		},
 		Resolved:        resolved,
-		Snapshot:        a.opts.configManager.Snapshot(),
+		Snapshot:        snapshot,
 		Modules:         a.plannedModules(),
 		Overrides:       overrides,
 		ProcessDefaults: a.opts.processDefaults,

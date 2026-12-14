@@ -30,11 +30,11 @@ import (
 
 func TestClientConnNewStreamRejectsStreamingDescriptors(t *testing.T) {
 	cc := &clientConn{
-		state:        remote.Ready,
 		endpoint:     resolver.BaseEndpoint{Address: "127.0.0.1:8080", Protocol: Protocol},
 		hc:           &http.Client{},
 		statsHandler: stats.NoOpHandler,
 	}
+	cc.state.Store(int32(remote.Ready))
 
 	_, err := cc.NewStream(
 		context.Background(),
@@ -58,22 +58,22 @@ func TestSelectMarshalersUseContentNegotiation(t *testing.T) {
 func TestClientConn_Protocol(t *testing.T) {
 	cc := &clientConn{
 		ctx:          context.Background(),
-		state:        remote.Ready,
 		endpoint:     resolver.BaseEndpoint{Address: "127.0.0.1:8080", Protocol: Protocol},
 		hc:           &http.Client{},
 		statsHandler: stats.NoOpHandler,
 	}
+	cc.state.Store(int32(remote.Ready))
 	require.Equal(t, "http", cc.Protocol())
 }
 
 func TestClientConn_State(t *testing.T) {
 	cc := &clientConn{
 		ctx:          context.Background(),
-		state:        remote.Ready,
 		endpoint:     resolver.BaseEndpoint{Address: "127.0.0.1:8080", Protocol: Protocol},
 		hc:           &http.Client{},
 		statsHandler: stats.NoOpHandler,
 	}
+	cc.state.Store(int32(remote.Ready))
 	require.Equal(t, remote.Ready, cc.State())
 }
 
@@ -84,11 +84,11 @@ func TestClientConn_Close(t *testing.T) {
 	cc := &clientConn{
 		ctx:          ctx,
 		cancel:       cancel,
-		state:        remote.Ready,
 		endpoint:     resolver.BaseEndpoint{Address: "127.0.0.1:8080", Protocol: Protocol},
 		hc:           &http.Client{},
 		statsHandler: stats.NoOpHandler,
 	}
+	cc.state.Store(int32(remote.Ready))
 
 	// First Close should transition to Shutdown.
 	err := cc.Close()
@@ -110,7 +110,6 @@ func TestClientConn_Connect(t *testing.T) {
 		cc := &clientConn{
 			ctx:          ctx,
 			cancel:       cancel,
-			state:        remote.TransientFailure,
 			endpoint:     resolver.BaseEndpoint{Address: "127.0.0.1:8080", Protocol: Protocol},
 			hc:           &http.Client{},
 			statsHandler: stats.NoOpHandler,
@@ -118,6 +117,7 @@ func TestClientConn_Connect(t *testing.T) {
 				captured = state
 			},
 		}
+		cc.state.Store(int32(remote.TransientFailure))
 
 		cc.Connect()
 		require.Equal(t, remote.Ready, cc.State())
@@ -133,7 +133,6 @@ func TestClientConn_Connect(t *testing.T) {
 		cc := &clientConn{
 			ctx:          ctx,
 			cancel:       cancel,
-			state:        remote.Shutdown,
 			endpoint:     resolver.BaseEndpoint{Address: "127.0.0.1:8080", Protocol: Protocol},
 			hc:           &http.Client{},
 			statsHandler: stats.NoOpHandler,
@@ -141,6 +140,7 @@ func TestClientConn_Connect(t *testing.T) {
 				callbackFired = true
 			},
 		}
+		cc.state.Store(int32(remote.Shutdown))
 
 		cc.Connect()
 		require.Equal(t, remote.Shutdown, cc.State())
@@ -151,12 +151,12 @@ func TestClientConn_Connect(t *testing.T) {
 func TestClientConn_NewStream_EmptyMethod(t *testing.T) {
 	cc := &clientConn{
 		ctx:          context.Background(),
-		state:        remote.Ready,
 		endpoint:     resolver.BaseEndpoint{Address: "127.0.0.1:8080", Protocol: Protocol},
 		hc:           &http.Client{},
 		codec:        marshalerSet{},
 		statsHandler: stats.NoOpHandler,
 	}
+	cc.state.Store(int32(remote.Ready))
 	_, err := cc.NewStream(context.Background(), nil, "")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "empty method")
@@ -165,11 +165,11 @@ func TestClientConn_NewStream_EmptyMethod(t *testing.T) {
 func TestClientConn_NewStream_ServerStreamingRejected(t *testing.T) {
 	cc := &clientConn{
 		ctx:          context.Background(),
-		state:        remote.Ready,
 		endpoint:     resolver.BaseEndpoint{Address: "127.0.0.1:8080", Protocol: Protocol},
 		hc:           &http.Client{},
 		statsHandler: stats.NoOpHandler,
 	}
+	cc.state.Store(int32(remote.Ready))
 	_, err := cc.NewStream(
 		context.Background(),
 		&stream.Desc{ServerStreams: true},
@@ -181,12 +181,12 @@ func TestClientConn_NewStream_ServerStreamingRejected(t *testing.T) {
 func TestClientConn_NewStream_Success(t *testing.T) {
 	cc := &clientConn{
 		ctx:          context.Background(),
-		state:        remote.Ready,
 		endpoint:     resolver.BaseEndpoint{Address: "127.0.0.1:8080", Protocol: Protocol},
 		hc:           &http.Client{},
 		codec:        marshalerSet{},
 		statsHandler: stats.NoOpHandler,
 	}
+	cc.state.Store(int32(remote.Ready))
 	s, err := cc.NewStream(context.Background(), nil, "/pkg.Service/Method")
 	require.NoError(t, err)
 	require.NotNil(t, s)
@@ -195,12 +195,12 @@ func TestClientConn_NewStream_Success(t *testing.T) {
 func TestClientConn_NewStream_MethodNormalization(t *testing.T) {
 	cc := &clientConn{
 		ctx:          context.Background(),
-		state:        remote.Ready,
 		endpoint:     resolver.BaseEndpoint{Address: "127.0.0.1:8080", Protocol: Protocol},
 		hc:           &http.Client{},
 		codec:        marshalerSet{},
 		statsHandler: stats.NoOpHandler,
 	}
+	cc.state.Store(int32(remote.Ready))
 	// Method without leading slash should be normalized.
 	s, err := cc.NewStream(context.Background(), nil, "pkg.Service/Method")
 	require.NoError(t, err)

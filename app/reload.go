@@ -19,6 +19,7 @@ import (
 
 	internalruntime "github.com/codesjoy/yggdrasil/v3/app/internal/runtime"
 	yassembly "github.com/codesjoy/yggdrasil/v3/assembly"
+	"github.com/codesjoy/yggdrasil/v3/config"
 	internalsettings "github.com/codesjoy/yggdrasil/v3/internal/settings"
 	"github.com/codesjoy/yggdrasil/v3/module"
 )
@@ -68,6 +69,7 @@ type reloadBaselineState struct {
 }
 
 type reloadPlanState struct {
+	snapshot        config.Snapshot
 	resolved        internalsettings.Resolved
 	result          *yassembly.Result
 	diff            *yassembly.SpecDiff
@@ -115,11 +117,18 @@ func (a *App) buildReloadPlan(
 	businessInstalled bool,
 	baseline reloadBaselineState,
 ) (reloadPlanState, error) {
-	nextResolved, err := resolveResolvedSettings(opts)
+	candidate := opts.configManager.Snapshot()
+	var root internalsettings.Root
+	err := candidate.Decode(&root)
 	if err != nil {
 		return reloadPlanState{}, a.recordReloadError(wrapAssemblyStageError("reload", err))
 	}
-	nextPlan, err := a.buildAssemblyResultWithResolved(ctx, nextResolved)
+	nextResolved, err := internalsettings.Compile(root)
+	if err != nil {
+		return reloadPlanState{}, a.recordReloadError(wrapAssemblyStageError("reload", err))
+	}
+	input := a.assemblyInputWithSnapshot(nextResolved, candidate)
+	nextPlan, err := yassembly.Plan(ctx, input)
 	if err != nil {
 		return reloadPlanState{}, a.recordReloadError(wrapAssemblyStageError("reload", err))
 	}
@@ -127,14 +136,20 @@ func (a *App) buildReloadPlan(
 	if err != nil {
 		return reloadPlanState{}, a.recordReloadError(wrapAssemblyStageError("reload", err))
 	}
-	changedPaths := internalruntime.ChangedConfigPaths(baseline.plan, nextPlan)
+	changedPaths := internalruntime.ChangedSnapshotPaths(a.stableInputSnapshot, candidate)
 	restartRequired := internalruntime.ReloadRequiresRestart(
 		diff,
 		changedPaths,
 		nextPlan.BusinessInputPaths,
 		businessInstalled,
 	)
+	restartRequired = restartRequired ||
+		internalruntime.ResolvedRequiresRestart(
+			baseline.plan.EffectiveResolved,
+			nextPlan.EffectiveResolved,
+		)
 	return reloadPlanState{
+		snapshot:        candidate,
 		resolved:        nextResolved,
 		result:          nextPlan,
 		diff:            diff,
@@ -159,7 +174,7 @@ func (a *App) applyReloadPlan(
 		hub.MarkCapabilityBindingsChanged()
 		hub.SetCapabilityBindings(next.result.CapabilityBindings)
 	}
-	if err := hub.Reload(ctx, opts.configManager.Snapshot()); err != nil {
+	if err := hub.Reload(ctx, next.snapshot); err != nil {
 		if bindingsChanged {
 			hub.SetCapabilityBindings(baseline.bindings)
 			hub.MarkCapabilityBindingsChanged()
@@ -181,7 +196,8 @@ func (a *App) applyReloadPlan(
 		return restartErr
 	}
 
-	a.commitReloadPlan(next.result, next.resolved, next.diff)
+	a.commitReloadPlan(next.result, next.result.EffectiveResolved, next.diff)
+	a.stableInputSnapshot = next.snapshot
 	return nil
 }
 

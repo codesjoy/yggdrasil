@@ -47,6 +47,8 @@ type Hub struct {
 	capabilityConflicts []string
 	moduleConflicts     map[string][]string
 	dependencyErrors    []string
+	dependencyByModule  map[string][]string
+	capabilityBySpec    map[string][]string
 	reloadAll           bool
 
 	snapshot config.Snapshot
@@ -107,12 +109,15 @@ func (h *Hub) Seal() error {
 
 	dag, depErrs, err := buildDAG(h.modules, h.index)
 	h.dependencyErrors = append([]string(nil), depErrs...)
+	h.dependencyByModule = dag.errorsByModule
 	if err != nil {
 		return err
 	}
 	caps, err := collectCapabilities(h.modules)
 	h.capabilityConflicts = append([]string(nil), caps.conflicts...)
 	h.moduleConflicts = normalizeModuleConflicts(caps.moduleConflicts)
+	h.capabilityBySpec = normalizeModuleConflicts(caps.specConflicts)
+	h.capabilityBindings = caps.bindings
 	if err != nil {
 		return err
 	}

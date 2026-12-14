@@ -33,19 +33,41 @@ type activationReference struct {
 	source     string
 }
 
+type capabilityProviderKey struct {
+	capability uint32
+	provider   uint32
+}
+
+type candidateCapability struct {
+	specID uint32
+	name   string
+}
+
+type candidateCapabilityRange struct {
+	start int
+	end   int
+}
+
 type candidateActivationIndex struct {
-	capabilityOwners   map[string]map[string][]module.Module
-	capabilitySpecs    map[string]map[string]module.CapabilitySpec
-	capabilityNames    map[string]map[string][]string
-	configSourceOwners map[string][]module.Module
+	capabilityOwners      map[capabilityProviderKey]module.Module
+	capabilityOwnerGroups map[capabilityProviderKey][]module.Module
+	capabilities          []candidateCapability
+	capabilitySpecs       []module.CapabilitySpec
+	capabilityProviders   []string
+	capabilityRanges      map[string]candidateCapabilityRange
+	configSourceOwners    map[string][]module.Module
 }
 
 func newCandidateActivationIndex(modules []module.Module) candidateActivationIndex {
+	capabilityCapacity := len(modules) + len(modules)/4 + 32
 	index := candidateActivationIndex{
-		capabilityOwners:   map[string]map[string][]module.Module{},
-		capabilitySpecs:    map[string]map[string]module.CapabilitySpec{},
-		capabilityNames:    map[string]map[string][]string{},
-		configSourceOwners: map[string][]module.Module{},
+		capabilityOwners:      make(map[capabilityProviderKey]module.Module),
+		capabilityOwnerGroups: nil,
+		capabilities:          make([]candidateCapability, 0, capabilityCapacity),
+		capabilitySpecs:       make([]module.CapabilitySpec, 0, min(len(modules), 16)),
+		capabilityProviders:   make([]string, 0, len(modules)),
+		capabilityRanges:      make(map[string]candidateCapabilityRange, len(modules)),
+		configSourceOwners:    make(map[string][]module.Module),
 	}
 	for _, mod := range modules {
 		if mod == nil {
@@ -53,7 +75,9 @@ func newCandidateActivationIndex(modules []module.Module) candidateActivationInd
 		}
 		moduleName := mod.Name()
 		if provider, ok := mod.(module.CapabilityProvider); ok {
-			for _, capability := range provider.Capabilities() {
+			moduleCapabilities := provider.Capabilities()
+			start := len(index.capabilities)
+			for _, capability := range moduleCapabilities {
 				specName := strings.TrimSpace(capability.Spec.Name)
 				if specName == "" {
 					continue
@@ -62,28 +86,36 @@ func newCandidateActivationIndex(modules []module.Module) candidateActivationInd
 				if providerName == "" {
 					providerName = moduleName
 				}
-				if index.capabilityOwners[specName] == nil {
-					index.capabilityOwners[specName] = map[string][]module.Module{}
-				}
-				index.capabilityOwners[specName][providerName] = appendUniqueModule(
-					index.capabilityOwners[specName][providerName],
-					mod,
-				)
 				spec := capability.Spec
 				spec.Name = specName
-				if index.capabilitySpecs[moduleName] == nil {
-					index.capabilitySpecs[moduleName] = map[string]module.CapabilitySpec{}
-				}
-				index.capabilitySpecs[moduleName][specName] = spec
-				if index.capabilityNames[moduleName] == nil {
-					index.capabilityNames[moduleName] = map[string][]string{}
-				}
-				names := index.capabilityNames[moduleName][specName]
-				if !slices.Contains(names, providerName) {
-					index.capabilityNames[moduleName][specName] = append(
-						names,
-						providerName,
-					)
+				specID := index.registerCapabilitySpec(spec)
+				providerID := index.registerCapabilityProvider(providerName)
+				index.appendCapabilityOwner(
+					capabilityProviderKey{
+						capability: specID,
+						provider:   providerID,
+					},
+					mod,
+				)
+				index.capabilities = append(index.capabilities, candidateCapability{
+					specID: specID,
+					name:   providerName,
+				})
+			}
+			if len(index.capabilities) > start {
+				slices.SortFunc(index.capabilities[start:], func(
+					left, right candidateCapability,
+				) int {
+					leftSpec := index.capabilitySpecs[left.specID]
+					rightSpec := index.capabilitySpecs[right.specID]
+					if result := strings.Compare(leftSpec.Name, rightSpec.Name); result != 0 {
+						return result
+					}
+					return strings.Compare(left.name, right.name)
+				})
+				index.capabilityRanges[moduleName] = candidateCapabilityRange{
+					start: start,
+					end:   len(index.capabilities),
 				}
 			}
 		}
@@ -100,20 +132,108 @@ func newCandidateActivationIndex(modules []module.Module) candidateActivationInd
 			}
 		}
 	}
-	for capability := range index.capabilityOwners {
-		for provider := range index.capabilityOwners[capability] {
-			sortModules(index.capabilityOwners[capability][provider])
-		}
+	for key, modules := range index.capabilityOwnerGroups {
+		sortModules(modules)
+		index.capabilityOwnerGroups[key] = modules
 	}
 	for kind := range index.configSourceOwners {
 		sortModules(index.configSourceOwners[kind])
 	}
-	for _, capabilities := range index.capabilityNames {
-		for capability := range capabilities {
-			slices.Sort(capabilities[capability])
+	return index
+}
+
+func (index candidateActivationIndex) capabilitiesForModule(
+	moduleName string,
+) []candidateCapability {
+	item, ok := index.capabilityRanges[moduleName]
+	if !ok {
+		return nil
+	}
+	return index.capabilities[item.start:item.end]
+}
+
+func (index *candidateActivationIndex) appendCapabilityOwner(
+	key capabilityProviderKey,
+	next module.Module,
+) {
+	current, exists := index.capabilityOwners[key]
+	if !exists {
+		index.capabilityOwners[key] = next
+		return
+	}
+	if current.Name() == next.Name() {
+		return
+	}
+	if index.capabilityOwnerGroups == nil {
+		index.capabilityOwnerGroups = make(map[capabilityProviderKey][]module.Module)
+	}
+	group := index.capabilityOwnerGroups[key]
+	if len(group) == 0 {
+		group = []module.Module{current}
+	}
+	for _, item := range group {
+		if item.Name() == next.Name() {
+			index.capabilityOwnerGroups[key] = group
+			return
 		}
 	}
-	return index
+	index.capabilityOwnerGroups[key] = append(group, next)
+}
+
+func (index *candidateActivationIndex) registerCapabilitySpec(
+	spec module.CapabilitySpec,
+) uint32 {
+	for specID, current := range index.capabilitySpecs {
+		if current.Name != spec.Name ||
+			current.Cardinality != spec.Cardinality ||
+			current.Type != spec.Type {
+			continue
+		}
+		return uint32(specID)
+	}
+	index.capabilitySpecs = append(index.capabilitySpecs, spec)
+	return uint32(len(index.capabilitySpecs) - 1)
+}
+
+func (index *candidateActivationIndex) registerCapabilityProvider(
+	name string,
+) uint32 {
+	for providerID, current := range index.capabilityProviders {
+		if current == name {
+			return uint32(providerID)
+		}
+	}
+	index.capabilityProviders = append(index.capabilityProviders, name)
+	return uint32(len(index.capabilityProviders) - 1)
+}
+
+func (index candidateActivationIndex) capabilityProviderKey(
+	capability, provider string,
+) (capabilityProviderKey, bool) {
+	capabilityID := uint32(len(index.capabilitySpecs))
+	for specID, spec := range index.capabilitySpecs {
+		if spec.Name == capability {
+			capabilityID = uint32(specID)
+			break
+		}
+	}
+	if capabilityID == uint32(len(index.capabilitySpecs)) {
+		return capabilityProviderKey{}, false
+	}
+	providerID := uint32(len(index.capabilityProviders))
+	for currentID, current := range index.capabilityProviders {
+		if current == provider {
+			providerID = uint32(currentID)
+			break
+		}
+	}
+	if providerID == uint32(len(index.capabilityProviders)) {
+		return capabilityProviderKey{}, false
+	}
+	return capabilityProviderKey{
+		capability: capabilityID,
+		provider:   providerID,
+	}, true
 }
 
 func appendUniqueModule(items []module.Module, next module.Module) []module.Module {
@@ -230,79 +350,18 @@ func (p *planner) validateForcedDefaultCapabilities() error {
 }
 
 func (p *planner) explicitChainActivationReferences() ([]activationReference, error) {
-	paths := []string{
-		chainUnaryServer,
-		chainStreamServer,
-		chainUnaryClient,
-		chainStreamClient,
-		chainRESTAll,
-		chainRESTRPC,
-		chainRESTWeb,
-	}
 	references := make([]activationReference, 0)
-	for _, path := range paths {
-		if selection, ok := p.codeOverrides.ForcedTemplates[path]; ok {
-			items, err := p.explicitTemplateItems(path, selection)
-			if err != nil {
-				return nil, err
-			}
-			references = appendActivationItems(
-				references,
-				capabilityForChain(path),
-				items,
-				"code_override",
-			)
-			continue
+	for _, declaration := range chainDeclarations {
+		selection := p.explicitChain(declaration.path)
+		if selection.err != nil {
+			return nil, selection.err
 		}
-		if selection, ok := p.configOverrides.ForcedTemplates[path]; ok {
-			items, err := p.explicitTemplateItems(path, selection)
-			if err != nil {
-				return nil, err
-			}
-			references = appendActivationItems(
-				references,
-				capabilityForChain(path),
-				items,
-				"config_override",
-			)
-			continue
-		}
-		if selection, ok, err := explicitTemplateValue(p.input.Snapshot, path); err != nil {
-			return nil, err
-		} else if ok {
-			items, err := p.explicitTemplateItems(path, selection)
-			if err != nil {
-				return nil, err
-			}
-			references = appendActivationItems(
-				references,
-				capabilityForChain(path),
-				items,
-				"explicit_config",
-			)
-			continue
-		}
-		if items, ok := explicitChainValue(p.input.Resolved, p.input.Snapshot, path); ok {
-			references = appendActivationItems(
-				references,
-				capabilityForChain(path),
-				items,
-				"explicit_config",
-			)
+		if selection.selected {
+			references = appendActivationItems(references, declaration.capability,
+				selection.chain.Items, selection.source)
 		}
 	}
 	return references, nil
-}
-
-func (p *planner) explicitTemplateItems(
-	path string,
-	selection templateSelection,
-) ([]string, error) {
-	template, err := p.lookupTemplate(path, selection)
-	if err != nil {
-		return nil, err
-	}
-	return append([]string(nil), template.Items...), nil
 }
 
 func appendActivationItems(
@@ -356,8 +415,13 @@ func (p *planner) activateCapabilityReference(
 	index candidateActivationIndex,
 	reference activationReference,
 ) error {
-	owners := index.capabilityOwners[reference.capability][reference.provider]
-	if len(owners) == 0 {
+	key, known := index.capabilityProviderKey(
+		reference.capability,
+		reference.provider,
+	)
+	owners := index.capabilityOwnerGroups[key]
+	mod := index.capabilityOwners[key]
+	if !known || (len(owners) == 0 && mod == nil) {
 		return newError(
 			ErrUnknownExplicitBinding,
 			stagePlan,
@@ -373,6 +437,30 @@ func (p *planner) activateCapabilityReference(
 				"source":     reference.source,
 			},
 		)
+	}
+
+	if len(owners) == 0 {
+		if p.moduleDisabled(mod.Name()) {
+			return p.activationDisabledError([]module.Module{mod}, reference)
+		}
+		if _, active := enabled[mod.Name()]; active {
+			return nil
+		}
+		reason := fmt.Sprintf(
+			"enabled by %s capability %q provider %q",
+			reference.source,
+			reference.capability,
+			reference.provider,
+		)
+		p.enableActivatedModule(
+			enabled,
+			mod,
+			activationKindCapability,
+			reference.capability+"="+reference.provider,
+			reference.source,
+			reason,
+		)
+		return nil
 	}
 
 	if disabled := p.disabledOwners(owners); len(disabled) > 0 {

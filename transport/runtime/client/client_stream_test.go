@@ -41,10 +41,10 @@ func TestClientStreamReportAndRecvPaths(t *testing.T) {
 		cs := &clientStream{
 			desc:         &stream.Desc{ServerStreams: false},
 			ClientStream: st,
-			report: func(err error) {
+			pickResult: &mockPickResult{reportFunc: func(err error) {
 				atomic.AddInt32(&reportCalls, 1)
 				reportedErr = err
-			},
+			}},
 		}
 
 		require.NoError(t, cs.RecvMsg(new(any)))
@@ -73,10 +73,10 @@ func TestClientStreamReportAndRecvPaths(t *testing.T) {
 		cs := &clientStream{
 			desc:         &stream.Desc{ServerStreams: true},
 			ClientStream: st,
-			report: func(err error) {
+			pickResult: &mockPickResult{reportFunc: func(err error) {
 				atomic.AddInt32(&calls, 1)
 				gotErr = err
-			},
+			}},
 		}
 
 		err := cs.RecvMsg(new(any))
@@ -95,10 +95,10 @@ func TestClientStreamReportAndRecvPaths(t *testing.T) {
 		cs := &clientStream{
 			desc:         &stream.Desc{ServerStreams: true},
 			ClientStream: st,
-			report: func(err error) {
+			pickResult: &mockPickResult{reportFunc: func(err error) {
 				atomic.AddInt32(&calls, 1)
 				gotErr = err
-			},
+			}},
 		}
 
 		err := cs.RecvMsg(new(any))

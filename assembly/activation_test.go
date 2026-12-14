@@ -61,6 +61,17 @@ func (m *countingCapabilityModule) Capabilities() []module.Capability {
 	return append([]module.Capability(nil), m.capabilities...)
 }
 
+type staticCapabilityModule struct {
+	name         string
+	capabilities []module.Capability
+}
+
+func (m staticCapabilityModule) Name() string { return m.name }
+
+func (m staticCapabilityModule) Capabilities() []module.Capability {
+	return m.capabilities
+}
+
 type activationDependentModule struct {
 	testCapabilityModule
 	dependencies []string
@@ -636,7 +647,7 @@ func BenchmarkPlanExplicitActivation(b *testing.B) {
 	modules := testPlannerModules()
 	for index := 0; index < moduleCount; index++ {
 		provider := fmt.Sprintf("resolver-%03d", index)
-		modules = append(modules, testCapabilityModule{
+		modules = append(modules, staticCapabilityModule{
 			name: "resolver.module." + provider,
 			capabilities: []module.Capability{
 				activationCapability(capResolver, provider, module.NamedOne),
@@ -657,5 +668,56 @@ func BenchmarkPlanExplicitActivation(b *testing.B) {
 		if _, err := Plan(context.Background(), input); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func BenchmarkPlanScaling(b *testing.B) {
+	for _, moduleCount := range []int{10, 100, 500} {
+		b.Run(fmt.Sprintf("modules=%d", moduleCount), func(b *testing.B) {
+			input := benchmarkPlanInput(b, moduleCount)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if _, err := Plan(context.Background(), input); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func benchmarkPlanInput(b *testing.B, moduleCount int) Input {
+	b.Helper()
+	payload := map[string]any{"yggdrasil": map[string]any{
+		"discovery": map[string]any{
+			"resolvers": map[string]any{
+				"selected": map[string]any{"type": "resolver-000"},
+			},
+		},
+	}}
+	var root settings.Root
+	if err := config.NewSnapshot(payload).Decode(&root); err != nil {
+		b.Fatal(err)
+	}
+	resolved, err := settings.Compile(root)
+	if err != nil {
+		b.Fatal(err)
+	}
+	modules := testPlannerModules()
+	for index := 0; index < moduleCount; index++ {
+		provider := fmt.Sprintf("resolver-%03d", index)
+		modules = append(modules, staticCapabilityModule{
+			name: "resolver.module." + provider,
+			capabilities: []module.Capability{
+				activationCapability(capResolver, provider, module.NamedOne),
+			},
+		})
+	}
+	return Input{
+		Identity:  IdentitySpec{AppName: "assembly-benchmark"},
+		Resolved:  resolved,
+		Snapshot:  config.NewSnapshot(payload),
+		Modules:   modules,
+		Overrides: []Override{EnableModule("test.foundation")},
 	}
 }

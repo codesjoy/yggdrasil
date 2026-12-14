@@ -17,8 +17,11 @@ package runtime
 import (
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/codesjoy/yggdrasil/v3/config"
 
 	yassembly "github.com/codesjoy/yggdrasil/v3/assembly"
 	"github.com/codesjoy/yggdrasil/v3/internal/settings"
@@ -67,6 +70,63 @@ func ChangedConfigPaths(prevPlan, nextPlan *yassembly.Result) []string {
 		changes,
 	)
 	return dedupStrings(slices.Sorted(maps.Keys(changes)))
+}
+
+// ChangedSnapshotPaths compares complete candidate inputs using their actual keys.
+func ChangedSnapshotPaths(previous, next config.Snapshot) []string {
+	changes := map[string]struct{}{}
+	collectSnapshotPaths("", previous.Value(), next.Value(), changes, map[snapshotMapPair]bool{})
+	return slices.Sorted(maps.Keys(changes))
+}
+
+type snapshotMapPair struct {
+	previous, next uintptr
+}
+
+func collectSnapshotPaths(
+	prefix string,
+	previous, next any,
+	changes map[string]struct{},
+	ancestors map[snapshotMapPair]bool,
+) {
+	if reflect.DeepEqual(previous, next) {
+		return
+	}
+	oldMap, oldOK := previous.(map[string]any)
+	newMap, newOK := next.(map[string]any)
+	if oldOK && newOK {
+		pair := snapshotMapPair{
+			previous: reflect.ValueOf(oldMap).Pointer(),
+			next:     reflect.ValueOf(newMap).Pointer(),
+		}
+		if ancestors[pair] {
+			return
+		}
+		ancestors[pair] = true
+		defer delete(ancestors, pair)
+		keys := make(map[string]struct{}, len(oldMap)+len(newMap))
+		for k := range oldMap {
+			keys[k] = struct{}{}
+		}
+		for k := range newMap {
+			keys[k] = struct{}{}
+		}
+		for k := range keys {
+			path := k
+			if prefix != "" {
+				path = prefix + "." + k
+			}
+			oldValue, oldPresent := oldMap[k]
+			newValue, newPresent := newMap[k]
+			if oldPresent != newPresent {
+				changes[path] = struct{}{}
+				continue
+			}
+			collectSnapshotPaths(path, oldValue, newValue, changes, ancestors)
+		}
+		return
+	}
+	changes[prefix] = struct{}{}
 }
 
 // CapabilityBindingsEqual reports whether two capability binding maps are equal.
@@ -140,7 +200,7 @@ func valuesEqual(left, right any) bool {
 	leftBytes, leftErr := json.Marshal(left)
 	rightBytes, rightErr := json.Marshal(right)
 	if leftErr != nil || rightErr != nil {
-		return left == right
+		return reflect.DeepEqual(left, right)
 	}
 	return string(leftBytes) == string(rightBytes)
 }

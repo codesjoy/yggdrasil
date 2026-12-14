@@ -106,6 +106,8 @@ type ServeMux struct {
 	info *serverInfo
 
 	acceptHeaders  []string
+	outHeaderSet   map[string]struct{}
+	outTrailerSet  map[string]struct{}
 	outHeaders     []string
 	outTrailers    []string
 	trustedProxies []netip.Prefix
@@ -161,6 +163,8 @@ func NewServer(cfg *Config, opts ...Option) (Server, error) {
 		},
 		acceptHeaders:  cfg.AcceptHeader,
 		outHeaders:     cfg.OutHeader,
+		outHeaderSet:   headerSet(cfg.OutHeader),
+		outTrailerSet:  headerSet(cfg.OutTrailer),
 		outTrailers:    cfg.OutTrailer,
 		trustedProxies: trustedProxies,
 	}
@@ -613,15 +617,25 @@ func (s *ServeMux) writeResponse(
 }
 
 func (s *ServeMux) outgoingHeaderMatcher(key string) string {
-	if slices.Contains(s.outHeaders, key) {
+	if _, ok := s.outHeaderSet[strings.ToLower(key)]; ok ||
+		(s.outHeaderSet == nil && slices.Contains(s.outHeaders, key)) {
 		return key
 	}
 	return MetadataHeaderPrefix + key
 }
 
 func (s *ServeMux) outgoingTrailerMatcher(key string) string {
-	if slices.Contains(s.outTrailers, key) {
+	if _, ok := s.outTrailerSet[strings.ToLower(key)]; ok ||
+		(s.outTrailerSet == nil && slices.Contains(s.outTrailers, key)) {
 		return key
 	}
 	return MetadataTrailerPrefix + key
+}
+
+func headerSet(values []string) map[string]struct{} {
+	result := make(map[string]struct{}, len(values))
+	for _, v := range values {
+		result[strings.ToLower(v)] = struct{}{}
+	}
+	return result
 }

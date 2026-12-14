@@ -367,7 +367,7 @@ func TestRRBalancer_UpdateState_AfterClose(t *testing.T) {
 }
 
 func TestRRPicker_Next_Empty(t *testing.T) {
-	picker := &rrPicker{endpoint: []remote.Client{}}
+	picker := &rrPicker{}
 
 	_, err := picker.Next(RPCInfo{Ctx: context.Background(), Method: "test"})
 	if err == nil {
@@ -377,7 +377,7 @@ func TestRRPicker_Next_Empty(t *testing.T) {
 
 func TestRRPicker_Next_SingleEndpoint(t *testing.T) {
 	client := newMockRemoteClient("test", remote.Ready)
-	picker := &rrPicker{endpoint: []remote.Client{client}}
+	picker := &rrPicker{results: []pickResult{{endpoint: client}}}
 
 	result, err := picker.Next(RPCInfo{Ctx: context.Background(), Method: "test"})
 	if err != nil {
@@ -393,7 +393,9 @@ func TestRRPicker_Next_RoundRobin(t *testing.T) {
 	client2 := newMockRemoteClient("test2", remote.Ready)
 	client3 := newMockRemoteClient("test3", remote.Ready)
 
-	picker := &rrPicker{endpoint: []remote.Client{client1, client2, client3}}
+	picker := &rrPicker{
+		results: []pickResult{{endpoint: client1}, {endpoint: client2}, {endpoint: client3}},
+	}
 
 	// First round
 	results := make([]remote.Client, 6)
@@ -433,7 +435,10 @@ func TestRRPicker_Next_Concurrent(t *testing.T) {
 		clients[i] = newMockRemoteClient("test", remote.Ready)
 	}
 
-	picker := &rrPicker{endpoint: clients}
+	picker := &rrPicker{}
+	for _, c := range clients {
+		picker.results = append(picker.results, pickResult{endpoint: c})
+	}
 
 	var wg sync.WaitGroup
 	numGoroutines := 100
@@ -478,7 +483,6 @@ func TestRRPicker_Next_Concurrent(t *testing.T) {
 func TestPickResult_Report(t *testing.T) {
 	client := newMockRemoteClient("test", remote.Ready)
 	result := &pickResult{
-		ctx:      context.Background(),
 		endpoint: client,
 	}
 
@@ -490,7 +494,6 @@ func TestPickResult_Report(t *testing.T) {
 func TestPickResult_RemoteClient(t *testing.T) {
 	client := newMockRemoteClient("test", remote.Ready)
 	result := &pickResult{
-		ctx:      context.Background(),
 		endpoint: client,
 	}
 
@@ -597,8 +600,8 @@ func TestRRBalancer_BuildPicker_OnlyReadyClients(t *testing.T) {
 	rrBal.mu.Unlock()
 
 	// Picker should only have ready clients
-	if len(picker.endpoint) != 2 {
-		t.Fatalf("expected 2 ready endpoints, got %d", len(picker.endpoint))
+	if len(picker.results) != 2 {
+		t.Fatalf("expected 2 ready endpoints, got %d", len(picker.results))
 	}
 }
 
