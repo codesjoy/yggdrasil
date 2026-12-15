@@ -111,7 +111,8 @@ type ConsoleHandlerConfig struct {
 	AddTrace  bool       `mapstructure:"add_trace"  yaml:"add_trace"  json:"add_trace"`
 	AddSource bool       `mapstructure:"add_source" yaml:"add_source" json:"add_source"`
 
-	Writer io.Writer
+	Leveler slog.Leveler `mapstructure:"-"`
+	Writer  io.Writer
 }
 
 // NewConsoleHandler creates a new ConsoleHandler.
@@ -127,6 +128,9 @@ func NewConsoleHandler(cfg *ConsoleHandlerConfig) (slog.Handler, error) {
 		AddSource: cfg.AddSource,
 		Level:     cfg.Level,
 	}
+	if cfg.Leveler != nil {
+		opts.Level = cfg.Leveler
+	}
 	h := slog.NewTextHandler(w, opts)
 	return wrapTraceHandler(h, cfg.AddTrace), nil
 }
@@ -137,7 +141,8 @@ type JSONHandlerConfig struct {
 	AddTrace  bool       `mapstructure:"add_trace"  yaml:"add_trace"  json:"add_trace"`
 	AddSource bool       `mapstructure:"add_source" yaml:"add_source" json:"add_source"`
 
-	Writer io.Writer
+	Leveler slog.Leveler `mapstructure:"-"`
+	Writer  io.Writer
 }
 
 // NewJSONHandler creates a new JSON handler.
@@ -152,6 +157,9 @@ func NewJSONHandler(cfg *JSONHandlerConfig) (slog.Handler, error) {
 	opts := &slog.HandlerOptions{
 		AddSource: cfg.AddSource,
 		Level:     cfg.Level,
+	}
+	if cfg.Leveler != nil {
+		opts.Level = cfg.Leveler
 	}
 	h := slog.NewJSONHandler(w, opts)
 	return wrapTraceHandler(h, cfg.AddTrace), nil

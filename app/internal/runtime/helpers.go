@@ -143,6 +143,7 @@ func BindLoggerHandlerBuilders(
 			if err != nil {
 				return nil, err
 			}
+			cfg.Leveler, _ = cfgMap["runtime_level"].(slog.Leveler)
 			cfg.Writer = target
 			return logger.NewJSONHandler(cfg)
 		}
@@ -157,6 +158,7 @@ func BindLoggerHandlerBuilders(
 			if err != nil {
 				return nil, err
 			}
+			cfg.Leveler, _ = cfgMap["runtime_level"].(slog.Leveler)
 			cfg.Writer = target
 			return logger.NewConsoleHandler(cfg)
 		}
@@ -278,11 +280,45 @@ func MapNamedProviders[T namedProvider](items []T) map[string]T {
 
 // ResolvedRequiresRestart reports whether changes in resolved settings require a restart.
 func ResolvedRequiresRestart(current, next settings.Resolved) bool {
-	return !reflect.DeepEqual(current.Server, next.Server) ||
+	return LoggingRequiresRestart(current.Logging, next.Logging) ||
+		!reflect.DeepEqual(current.Server, next.Server) ||
 		!reflect.DeepEqual(current.Clients, next.Clients) ||
 		!reflect.DeepEqual(current.Discovery, next.Discovery) ||
 		!reflect.DeepEqual(current.Balancers, next.Balancers) ||
 		!reflect.DeepEqual(current.Transports, next.Transports) ||
 		!reflect.DeepEqual(current.Extensions, next.Extensions) ||
 		!reflect.DeepEqual(current.Telemetry, next.Telemetry)
+}
+
+// LoggingLevelsOnlyChanged reports whether only supported logging levels differ.
+func LoggingLevelsOnlyChanged(current, next logger.Settings) bool {
+	return reflect.DeepEqual(loggingWithoutLevels(current), loggingWithoutLevels(next))
+}
+
+// LoggingRequiresRestart compares output resources, preserving interceptor reload rules.
+func LoggingRequiresRestart(current, next logger.Settings) bool {
+	current.Interceptors = nil
+	next.Interceptors = nil
+	return !LoggingLevelsOnlyChanged(current, next)
+}
+
+func loggingWithoutLevels(cfg logger.Settings) logger.Settings {
+	cfg.Level = ""
+	cfg.RemoteLevel = ""
+	if cfg.Outputs != nil {
+		cfg.Outputs = append([]logger.OutputSpec{}, cfg.Outputs...)
+		for i := range cfg.Outputs {
+			cfg.Outputs[i].Level = ""
+		}
+	}
+	cfg.Handlers = maps.Clone(cfg.Handlers)
+	for name, spec := range cfg.Handlers {
+		if (cfg.Outputs != nil || name == "default") &&
+			(spec.Type == "json" || spec.Type == "text" || spec.Type == "console") {
+			spec.Config = maps.Clone(spec.Config)
+			delete(spec.Config, "level")
+		}
+		cfg.Handlers[name] = spec
+	}
+	return cfg
 }

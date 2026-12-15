@@ -16,6 +16,7 @@ package settings
 
 import (
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -81,7 +82,9 @@ func Compile(root Root) (Resolved, error) {
 		DeclaredCapabilityBindings: compileDeclaredCapabilityBindings(fw),
 	}
 
-	normalizeLogging(&resolved.Logging)
+	if err := normalizeLogging(&resolved.Logging); err != nil {
+		return Resolved{}, err
+	}
 	ensureCollections(&resolved)
 
 	if items, ok := normalizeExtensionOrderList(fw.Extensions.Interceptors.UnaryServer); ok {
@@ -143,7 +146,81 @@ func Compile(root Root) (Resolved, error) {
 	return resolved, nil
 }
 
-func normalizeLogging(logging *logger.Settings) {
+func normalizeLogging(logging *logger.Settings) error {
+	if logging.Level == "" {
+		logging.Level = "info"
+	}
+	if _, err := parseLoggingLevel(logging.Level); err != nil {
+		return err
+	}
+	if logging.RemoteLevel == "" {
+		logging.RemoteLevel = "error"
+	}
+	if _, err := parseLoggingLevel(logging.RemoteLevel); err != nil {
+		return err
+	}
+	if logging.Outputs != nil {
+		if len(logging.Outputs) == 0 {
+			return fmt.Errorf("logging.outputs must not be empty")
+		}
+		if logging.Handlers != nil || logging.Writers != nil {
+			return fmt.Errorf("logging.outputs cannot be combined with handlers or writers")
+		}
+		logging.Handlers = map[string]logger.HandlerSpec{}
+		logging.Writers = map[string]logger.WriterSpec{}
+		otelCount := 0
+		for i, output := range logging.Outputs {
+			if output.Level != "" {
+				if _, err := parseLoggingLevel(output.Level); err != nil {
+					return err
+				}
+			}
+			name := fmt.Sprintf("output-%d", i)
+			switch output.Type {
+			case "otel":
+				otelCount++
+				if output.Provider == "" || otelCount > 1 {
+					return fmt.Errorf(
+						"logging requires one named provider for at most one otel output",
+					)
+				}
+				if output.Writer.Type != "" || len(output.Writer.Config) != 0 || output.AddTrace {
+					return fmt.Errorf(
+						"otel output uses native context correlation and cannot configure a writer or add_trace",
+					)
+				}
+			case "json", "text":
+				if output.Provider != "" {
+					return fmt.Errorf("local logging output cannot select a provider")
+				}
+				writerType := output.Writer.Type
+				if writerType == "" {
+					writerType = "console"
+				}
+				logging.Writers[name] = logger.WriterSpec{
+					Type:   writerType,
+					Config: output.Writer.Config,
+				}
+				level := output.Level
+				if level == "" {
+					level = logging.Level
+				}
+				logging.Handlers[name] = logger.HandlerSpec{
+					Type:   output.Type,
+					Writer: name,
+					Config: map[string]any{
+						"level":      level,
+						"add_source": output.AddSource,
+						"add_trace":  output.AddTrace,
+					},
+				}
+			default:
+				return fmt.Errorf("unknown logging output type %q", output.Type)
+			}
+		}
+		return nil
+	}
+
 	if logging.Handlers == nil {
 		logging.Handlers = map[string]logger.HandlerSpec{}
 	}
@@ -164,9 +241,13 @@ func normalizeLogging(logging *logger.Settings) {
 	if _, ok := logging.Writers["default"]; !ok {
 		logging.Writers["default"] = logger.WriterSpec{Type: "console"}
 	}
-	if logging.RemoteLevel == "" {
-		logging.RemoteLevel = "error"
-	}
+	return nil
+}
+
+func parseLoggingLevel(value string) (slog.Level, error) {
+	var level slog.Level
+	err := level.UnmarshalText([]byte(value))
+	return level, err
 }
 
 func ensureCollections(resolved *Resolved) {
@@ -246,11 +327,20 @@ func CompileCapabilityBindings(resolved Resolved) map[string][]string {
 	out := map[string][]string{}
 	out[capabilities.LoggerHandlerSpec.Name] = sortedHandlerTypes(resolved.Logging.Handlers)
 	out[capabilities.LoggerWriterSpec.Name] = sortedWriterTypes(resolved.Logging.Writers)
+	if resolved.Logging.Outputs != nil && len(resolved.Logging.Handlers) == 0 {
+		delete(out, capabilities.LoggerHandlerSpec.Name)
+		delete(out, capabilities.LoggerWriterSpec.Name)
+	}
 	if resolved.Telemetry.Tracer != "" {
 		out[capabilities.TracerProviderSpec.Name] = []string{resolved.Telemetry.Tracer}
 	}
 	if resolved.Telemetry.Meter != "" {
 		out[capabilities.MeterProviderSpec.Name] = []string{resolved.Telemetry.Meter}
+	}
+	for _, output := range resolved.Logging.Outputs {
+		if output.Type == "otel" {
+			out[capabilities.LoggerProviderSpec.Name] = []string{output.Provider}
+		}
 	}
 	statsNames := dedupStrings(append(
 		stats.ParseHandlerNames(resolved.Telemetry.Stats.Server),
@@ -360,6 +450,18 @@ func compileDeclaredCapabilityBindings(fw Framework) map[string][]string {
 		}
 	}
 
+	for _, output := range fw.Observability.Logging.Outputs {
+		if output.Type == "otel" {
+			add(capabilities.LoggerProviderSpec.Name, output.Provider)
+		} else {
+			add(capabilities.LoggerHandlerSpec.Name, output.Type)
+			writerType := output.Writer.Type
+			if writerType == "" {
+				writerType = "console"
+			}
+			add(capabilities.LoggerWriterSpec.Name, writerType)
+		}
+	}
 	for _, spec := range fw.Observability.Logging.Handlers {
 		add(capabilities.LoggerHandlerSpec.Name, normalizedHandlerType(spec.Type))
 	}

@@ -45,6 +45,12 @@ var (
 		Cardinality: module.NamedOne,
 		Type:        reflect.TypeOf((logger.WriterBuilder)(nil)),
 	}
+	// LoggerProviderSpec is the named native log provider builder capability.
+	LoggerProviderSpec = module.CapabilitySpec{
+		Name:        "observability.otel.logger_provider",
+		Cardinality: module.NamedOne,
+		Type:        reflect.TypeOf((xotel.LoggerProviderBuilder)(nil)),
+	}
 	// TracerProviderSpec is the named tracer provider builder capability.
 	TracerProviderSpec = module.CapabilitySpec{
 		Name:        "observability.otel.tracer_provider",

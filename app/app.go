@@ -117,6 +117,8 @@ type App struct {
 	stableInputSnapshot        config.Snapshot
 	foundationSnapshot         *Snapshot
 	preparedFoundationSnapshot *Snapshot
+	loggerShutdown             func(context.Context) error
+	loggingShutdown            func(context.Context) error
 	tracerShutdown             func(context.Context) error
 	meterShutdown              func(context.Context) error
 	processDefaultsLease       *processDefaultsLease

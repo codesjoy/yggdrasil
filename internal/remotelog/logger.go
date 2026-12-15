@@ -26,12 +26,12 @@ var (
 )
 
 type levelFilterHandler struct {
-	level slog.Level
+	level slog.Leveler
 	base  slog.Handler
 }
 
 func (h *levelFilterHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	return level >= h.level && h.base.Enabled(ctx, level)
+	return level >= h.level.Level() && h.base.Enabled(ctx, level)
 }
 
 func (h *levelFilterHandler) Handle(ctx context.Context, record slog.Record) error {
@@ -64,7 +64,7 @@ func New(level slog.Level, handler slog.Handler) *slog.Logger {
 	if handler == nil {
 		return nil
 	}
-	return slog.New(&levelFilterHandler{level: level, base: handler})
+	return NewWithLevel(level, handler)
 }
 
 // SetLogger swaps the internal remote logger and returns the previous logger.
@@ -84,4 +84,12 @@ func Logger() *slog.Logger {
 	mu.RLock()
 	defer mu.RUnlock()
 	return logger
+}
+
+// NewWithLevel builds a remote logger sharing a dynamic level threshold.
+func NewWithLevel(level slog.Leveler, handler slog.Handler) *slog.Logger {
+	if handler == nil {
+		return nil
+	}
+	return slog.New(&levelFilterHandler{level: level, base: handler})
 }

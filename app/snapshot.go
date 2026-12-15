@@ -20,6 +20,7 @@ import (
 	"maps"
 
 	"github.com/go-chi/chi/v5"
+	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
@@ -43,9 +44,12 @@ import (
 
 // Snapshot is the immutable App-scoped runtime assembly result.
 type Snapshot struct {
-	builtinStats bool
-	Identity     Identity
-	Resolved     settings.Resolved
+	logging                *loggingResources
+	LoggerProvider         otellog.LoggerProvider
+	LoggerProviderBuilders map[string]xotel.LoggerProviderBuilder
+	builtinStats           bool
+	Identity               Identity
+	Resolved               settings.Resolved
 
 	Logger            *slog.Logger
 	RemoteLogger      *slog.Logger
@@ -106,6 +110,9 @@ func (s *Snapshot) Copy() *Snapshot {
 	identity := s.Identity
 	identity.Metadata = identity.metadataCopy()
 	return &Snapshot{
+		logging:                         s.logging,
+		LoggerProvider:                  s.LoggerProvider,
+		LoggerProviderBuilders:          cloneMap(s.LoggerProviderBuilders),
 		Identity:                        identity,
 		builtinStats:                    s.builtinStats,
 		Resolved:                        cloneResolvedSettings(s.Resolved),
@@ -401,23 +408,7 @@ func (s *Snapshot) BuildDefaultLoggerHandler() (slog.Handler, error) {
 	if s == nil {
 		return nil, fmt.Errorf("runtime snapshot is nil")
 	}
-	spec := s.Resolved.Logging.Handlers["default"]
-	typeName := spec.Type
-	if typeName == "" {
-		typeName = "text"
-	}
-	if typeName == "console" {
-		typeName = "text"
-	}
-	writerName := spec.Writer
-	if writerName == "" {
-		writerName = "default"
-	}
-	handlerBuilder := s.LoggerHandlerBuilders[typeName]
-	if handlerBuilder == nil {
-		return nil, fmt.Errorf("handler builder for type %s not found", typeName)
-	}
-	return handlerBuilder(writerName, spec.Config)
+	return s.buildLoggingHandler()
 }
 
 // BuildTracerProvider builds the configured tracer provider.

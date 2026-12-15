@@ -242,3 +242,27 @@ func dedupStrings(values []string) []string {
 	}
 	return out
 }
+
+// LoggingSnapshotLevelsOnlyChanged restricts the reload exemption to known level keys.
+func LoggingSnapshotLevelsOnlyChanged(previous, next config.Snapshot) bool {
+	strip := func(snapshot config.Snapshot) map[string]any {
+		logging := snapshot.Section("yggdrasil", "observability", "logging").Map()
+		delete(logging, "level")
+		delete(logging, "remote_level")
+		outputs, _ := logging["outputs"].([]any)
+		for _, output := range outputs {
+			if fields, ok := output.(map[string]any); ok {
+				delete(fields, "level")
+			}
+		}
+		handlers, _ := logging["handlers"].(map[string]any)
+		handler, _ := handlers["default"].(map[string]any)
+		payload, _ := handler["config"].(map[string]any)
+		delete(payload, "level")
+		if len(logging) == 0 {
+			return nil
+		}
+		return logging
+	}
+	return reflect.DeepEqual(strip(previous), strip(next))
+}

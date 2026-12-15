@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"reflect"
 
+	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
@@ -297,6 +298,8 @@ func (r *runtimeSurface) Lookup(target any) error {
 			return nil
 		case reflect.TypeOf((*slog.Logger)(nil)):
 			return setRuntimeLookup(rv, snapshot.Logger)
+		case reflect.TypeOf((*otellog.LoggerProvider)(nil)).Elem():
+			return setRuntimeLookup(rv, snapshot.LoggerProvider)
 		case reflect.TypeOf((*trace.TracerProvider)(nil)).Elem():
 			return setRuntimeLookup(rv, snapshot.TracerProvider)
 		case reflect.TypeOf((*metric.MeterProvider)(nil)).Elem():

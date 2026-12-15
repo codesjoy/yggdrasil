@@ -168,10 +168,19 @@ type preparedRuntimeAdapters struct {
 	previousSnapshot *Snapshot
 	oldTracer        func(context.Context) error
 	oldMeter         func(context.Context) error
+	oldLogger        func(context.Context) error
+	oldLogging       func(context.Context) error
 
-	tracerShutdown func(context.Context) error
-	meterShutdown  func(context.Context) error
-	lease          *processDefaultsLease
+	tracerShutdown  func(context.Context) error
+	meterShutdown   func(context.Context) error
+	loggerShutdown  func(context.Context) error
+	loggingShutdown func(context.Context) error
+	levels          []slog.Level
+	remoteLevel     slog.Level
+	oldLevels       []slog.Level
+	oldRemoteLevel  slog.Level
+	reuseLogger     bool
+	lease           *processDefaultsLease
 
 	reuseTracer bool
 	reuseMeter  bool
@@ -180,8 +189,8 @@ type preparedRuntimeAdapters struct {
 	rolledBack  bool
 }
 
-func (a *App) applyRuntimeAdapters(snapshot *Snapshot) error {
-	prepared, err := a.prepareRuntimeAdapters(snapshot)
+func (a *App) applyRuntimeAdapters(snapshot *Snapshot, contexts ...context.Context) error {
+	prepared, err := a.prepareRuntimeAdapters(snapshot, contexts...)
 	if err != nil {
 		return err
 	}
@@ -191,12 +200,17 @@ func (a *App) applyRuntimeAdapters(snapshot *Snapshot) error {
 	return a.finalizeRuntimeAdapters(prepared)
 }
 
-func (a *App) prepareRuntimeAdapters(snapshot *Snapshot) (*preparedRuntimeAdapters, error) {
+func (a *App) prepareRuntimeAdapters(
+	snapshot *Snapshot,
+	contexts ...context.Context,
+) (*preparedRuntimeAdapters, error) {
+	ctx := context.Background()
+	if len(contexts) > 0 {
+		ctx = contexts[0]
+	}
+
 	if snapshot == nil {
 		return nil, errors.New("runtime snapshot is nil")
-	}
-	if err := a.configureSnapshotLogging(snapshot); err != nil {
-		return nil, err
 	}
 	prepared := &preparedRuntimeAdapters{snapshot: snapshot}
 	current := a.currentRuntimeSnapshot()
@@ -209,6 +223,49 @@ func (a *App) prepareRuntimeAdapters(snapshot *Snapshot) (*preparedRuntimeAdapte
 		current.Resolved.Telemetry.Meter == snapshot.Resolved.Telemetry.Meter {
 		snapshot.MeterProvider = current.MeterProvider
 		prepared.reuseMeter = true
+	}
+	if current != nil && current.logging != nil {
+		snapshot.LoggerProvider = current.LoggerProvider
+		snapshot.Logger = current.Logger
+		snapshot.RemoteLogger = current.RemoteLogger
+		snapshot.logging = current.logging
+		prepared.reuseLogger = true
+	} else {
+		for _, output := range snapshot.Resolved.Logging.Outputs {
+			if output.Type != "otel" {
+				continue
+			}
+			builder := snapshot.LoggerProviderBuilders[output.Provider]
+			if builder == nil {
+				return nil, fmt.Errorf("logger provider %q not found", output.Provider)
+			}
+			provider, err := builder(ctx, a.identity.AppName)
+			if err != nil {
+				if provider != nil {
+					if close := runtimeShutdown(provider); close != nil {
+						_ = close(context.Background())
+					}
+				}
+				return nil, err
+			}
+			if provider == nil {
+				return nil, fmt.Errorf("logger provider %q returned nil", output.Provider)
+			}
+			snapshot.LoggerProvider = provider
+			prepared.loggerShutdown = runtimeShutdown(provider)
+		}
+		if snapshot.logging == nil {
+			snapshot.logging = &loggingResources{}
+		}
+		prepared.loggingShutdown = snapshot.logging.close
+	}
+	var err error
+	prepared.levels, prepared.remoteLevel, err = loggingLevels(snapshot.Resolved.Logging)
+	if err != nil {
+		return nil, errors.Join(err, a.rollbackRuntimeAdapters(prepared))
+	}
+	if err := a.configureSnapshotLogging(snapshot); err != nil {
+		return nil, errors.Join(err, a.rollbackRuntimeAdapters(prepared))
 	}
 	configureSnapshotProviders(snapshot, prepared, a.identity.AppName)
 	if current != nil && prepared.reuseTracer && prepared.reuseMeter &&
@@ -237,16 +294,12 @@ func (a *App) configureSnapshotLogging(snapshot *Snapshot) error {
 		}
 		snapshot.Logger = slog.New(handler)
 	}
-	handler := snapshot.Logger.Handler()
-	remoteLoggerLvStr := snapshot.Resolved.Logging.RemoteLevel
-	if remoteLoggerLvStr == "" {
-		remoteLoggerLvStr = "error"
+	if snapshot.RemoteLogger == nil {
+		snapshot.RemoteLogger = remotelog.NewWithLevel(
+			&snapshot.logging.remote,
+			snapshot.Logger.Handler(),
+		)
 	}
-	var remoteLoggerLv slog.Level
-	if err := remoteLoggerLv.UnmarshalText([]byte(remoteLoggerLvStr)); err != nil {
-		return err
-	}
-	snapshot.RemoteLogger = remotelog.New(remoteLoggerLv, handler)
 	snapshot.TextMapPropagator = xotel.DefaultPropagator()
 	return nil
 }
@@ -307,6 +360,19 @@ func (a *App) activateRuntimeAdapters(prepared *preparedRuntimeAdapters) error {
 		prepared.previousSnapshot = a.runtimeSnapshot
 		prepared.oldTracer = a.tracerShutdown
 		prepared.oldMeter = a.meterShutdown
+		prepared.oldLogger = a.loggerShutdown
+		prepared.oldLogging = a.loggingShutdown
+		if resources := prepared.snapshot.logging; resources != nil {
+			for _, level := range resources.levels {
+				prepared.oldLevels = append(prepared.oldLevels, level.Level())
+			}
+			prepared.oldRemoteLevel = resources.remote.Level()
+			setLoggingLevels(resources, prepared.levels, prepared.remoteLevel)
+		}
+		if !prepared.reuseLogger {
+			a.loggerShutdown = prepared.loggerShutdown
+			a.loggingShutdown = prepared.loggingShutdown
+		}
 		a.publishRuntimeSnapshotLocked(prepared.snapshot)
 		if !prepared.reuseTracer {
 			a.tracerShutdown = prepared.tracerShutdown
@@ -331,6 +397,9 @@ func (a *App) rollbackRuntimeAdapters(prepared *preparedRuntimeAdapters) error {
 		a.publishRuntimeSnapshotLocked(prepared.previousSnapshot)
 		a.tracerShutdown = prepared.oldTracer
 		a.meterShutdown = prepared.oldMeter
+		a.loggerShutdown = prepared.oldLogger
+		a.loggingShutdown = prepared.oldLogging
+		setLoggingLevels(prepared.snapshot.logging, prepared.oldLevels, prepared.oldRemoteLevel)
 		a.runtimeMu.Unlock()
 		prepared.lease.install(prepared.previousSnapshot)
 	}
@@ -339,6 +408,7 @@ func (a *App) rollbackRuntimeAdapters(prepared *preparedRuntimeAdapters) error {
 		a.runtimeLogger(),
 		prepared.tracerShutdown,
 		prepared.meterShutdown,
+		prepared.loggerShutdown, prepared.loggingShutdown,
 	)
 }
 
@@ -359,6 +429,18 @@ func (a *App) finalizeRuntimeAdapters(prepared *preparedRuntimeAdapters) error {
 		a.runtimeLogger(),
 		oldTracer,
 		oldMeter,
+		func() func(context.Context) error {
+			if prepared.reuseLogger {
+				return nil
+			}
+			return prepared.oldLogger
+		}(),
+		func() func(context.Context) error {
+			if prepared.reuseLogger {
+				return nil
+			}
+			return prepared.oldLogging
+		}(),
 	)
 }
 
@@ -393,6 +475,7 @@ func shutdownPreparedAdapters(
 	logger *slog.Logger,
 	tracerShutdown func(context.Context) error,
 	meterShutdown func(context.Context) error,
+	tail ...func(context.Context) error,
 ) error {
 	var err error
 	if tracerShutdown != nil {
@@ -413,6 +496,11 @@ func shutdownPreparedAdapters(
 			)
 		}
 	}
+	for _, shutdown := range tail {
+		if shutdown != nil {
+			err = errors.Join(err, shutdown(ctx))
+		}
+	}
 	return err
 }
 
@@ -431,20 +519,30 @@ func (a *App) shutdownRuntimeAdapters(ctx context.Context) error {
 	a.runtimeMu.Lock()
 	tracerShutdown := a.tracerShutdown
 	meterShutdown := a.meterShutdown
+	loggerShutdown := a.loggerShutdown
+	loggingShutdown := a.loggingShutdown
+	a.loggerShutdown = nil
+	a.loggingShutdown = nil
 	lease := a.processDefaultsLease
 	a.tracerShutdown = nil
 	a.meterShutdown = nil
 	a.processDefaultsLease = nil
 	a.runtimeMu.Unlock()
 
-	if lease != nil {
-		lease.release()
-	}
 	if tracerShutdown != nil {
 		err = errors.Join(err, tracerShutdown(ctx))
 	}
 	if meterShutdown != nil {
 		err = errors.Join(err, meterShutdown(ctx))
+	}
+	if loggerShutdown != nil {
+		err = errors.Join(err, loggerShutdown(ctx))
+	}
+	if loggingShutdown != nil {
+		err = errors.Join(err, loggingShutdown(ctx))
+	}
+	if lease != nil {
+		lease.release()
 	}
 	return err
 }
@@ -520,6 +618,8 @@ func (a *App) buildFoundationRuntimeSnapshot() (*Snapshot, error) {
 }
 
 type foundationRuntimeCapabilities struct {
+	logging           *loggingResources
+	loggerBuilders    map[string]xotel.LoggerProviderBuilder
 	writerBuilders    map[string]logger.WriterBuilder
 	handlerBuilders   map[string]logger.HandlerBuilder
 	tracerBuilders    map[string]xotel.TracerProviderBuilder
@@ -562,6 +662,8 @@ func (a *App) resolveFoundationCapabilities(
 	if err != nil {
 		return foundationRuntimeCapabilities{}, err
 	}
+	out.logging = &loggingResources{}
+	out.writerBuilders = out.logging.track(out.writerBuilders)
 	out.handlerBuilders = bindBuiltinCapabilities(
 		a.hub,
 		loggerHandlerCapabilitySpec,
@@ -571,6 +673,15 @@ func (a *App) resolveFoundationCapabilities(
 			return internalruntime.BindLoggerHandlerBuilders(resolved, b, out.writerBuilders)
 		},
 	)
+	out.loggerBuilders, err = internalruntime.ResolveNamedRuntimeCapabilities[xotel.LoggerProviderBuilder](
+		a.hub,
+		bindings,
+		loggerProviderCapabilitySpec.Name,
+		loggerProviderCapabilitySpec,
+	)
+	if err != nil {
+		return foundationRuntimeCapabilities{}, err
+	}
 	out.tracerBuilders, err = internalruntime.ResolveNamedRuntimeCapabilities[xotel.TracerProviderBuilder](
 		a.hub,
 		bindings,
@@ -631,6 +742,8 @@ func newFoundationSnapshot(
 	capabilities foundationRuntimeCapabilities,
 ) *Snapshot {
 	return &Snapshot{
+		logging:                          capabilities.logging,
+		LoggerProviderBuilders:           capabilities.loggerBuilders,
 		Resolved:                         resolved,
 		LoggerHandlerBuilders:            capabilities.handlerBuilders,
 		LoggerWriterBuilders:             capabilities.writerBuilders,

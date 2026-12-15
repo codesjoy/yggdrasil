@@ -202,9 +202,10 @@ type Balancers struct {
 
 // Telemetry contains framework telemetry settings.
 type Telemetry struct {
-	Tracer string         `mapstructure:"tracer"`
-	Meter  string         `mapstructure:"meter"`
-	Stats  stats.Settings `mapstructure:"stats"`
+	Providers map[string]map[string]any `mapstructure:"providers"`
+	Tracer    string                    `mapstructure:"tracer"`
+	Meter     string                    `mapstructure:"meter"`
+	Stats     stats.Settings            `mapstructure:"stats"`
 }
 
 // Extensions contains chain-oriented extension references.

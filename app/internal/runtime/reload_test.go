@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	yassembly "github.com/codesjoy/yggdrasil/v3/assembly"
+	"github.com/codesjoy/yggdrasil/v3/config"
 	"github.com/codesjoy/yggdrasil/v3/internal/settings"
 )
 
@@ -331,4 +332,38 @@ func TestReloadRequiresRestart(t *testing.T) {
 		}
 		assert.False(t, ReloadRequiresRestart(diff, nil, nil, false))
 	})
+}
+
+func TestLoggingSnapshotLevelExemption(t *testing.T) {
+	snapshot := func(fields map[string]any) config.Snapshot {
+		return config.NewSnapshot(
+			map[string]any{
+				"yggdrasil": map[string]any{"observability": map[string]any{"logging": fields}},
+			},
+		)
+	}
+	before := snapshot(
+		map[string]any{
+			"level":   "info",
+			"outputs": []any{map[string]any{"type": "json", "level": "info"}},
+		},
+	)
+	next := snapshot(
+		map[string]any{
+			"level":        "debug",
+			"remote_level": "warn",
+			"outputs":      []any{map[string]any{"type": "json", "level": "debug"}},
+		},
+	)
+	assert.True(t, LoggingSnapshotLevelsOnlyChanged(before, next))
+	unknown := snapshot(
+		map[string]any{
+			"level":   "debug",
+			"outputs": []any{map[string]any{"type": "json", "level": "info"}},
+			"custom":  true,
+		},
+	)
+	assert.False(t, LoggingSnapshotLevelsOnlyChanged(before, unknown))
+	structure := snapshot(map[string]any{"outputs": []any{map[string]any{"type": "text"}}})
+	assert.False(t, LoggingSnapshotLevelsOnlyChanged(before, structure))
 }

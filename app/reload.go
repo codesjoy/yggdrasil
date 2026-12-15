@@ -16,6 +16,7 @@ package app
 
 import (
 	"context"
+	"strings"
 
 	internalruntime "github.com/codesjoy/yggdrasil/v3/app/internal/runtime"
 	yassembly "github.com/codesjoy/yggdrasil/v3/assembly"
@@ -137,6 +138,20 @@ func (a *App) buildReloadPlan(
 		return reloadPlanState{}, a.recordReloadError(wrapAssemblyStageError("reload", err))
 	}
 	changedPaths := internalruntime.ChangedSnapshotPaths(a.stableInputSnapshot, candidate)
+	if internalruntime.LoggingLevelsOnlyChanged(
+		baseline.plan.EffectiveResolved.Logging,
+		nextPlan.EffectiveResolved.Logging,
+	) && internalruntime.LoggingSnapshotLevelsOnlyChanged(a.stableInputSnapshot, candidate) {
+		filtered := make([]string, 0, len(changedPaths))
+		for _, path := range changedPaths {
+			if path == "yggdrasil.observability.logging" ||
+				strings.HasPrefix(path, "yggdrasil.observability.logging.") {
+				continue
+			}
+			filtered = append(filtered, path)
+		}
+		changedPaths = filtered
+	}
 	restartRequired := internalruntime.ReloadRequiresRestart(
 		diff,
 		changedPaths,

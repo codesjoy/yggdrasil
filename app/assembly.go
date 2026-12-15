@@ -19,6 +19,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
+
+	"github.com/codesjoy/yggdrasil/v3/capabilities"
 
 	internalassembly "github.com/codesjoy/yggdrasil/v3/app/internal/assembly"
 	yassembly "github.com/codesjoy/yggdrasil/v3/assembly"
@@ -43,13 +46,18 @@ func (pa *preparedAssembly) Close(ctx context.Context) error {
 	return pa.CloseFunc(ctx)
 }
 
-func (a *App) plannedModules() []module.Module {
+func (a *App) plannedModules(candidates ...settings.Resolved) []module.Module {
+	resolved := a.opts.resolvedSettings
+	if len(candidates) > 0 {
+		resolved = candidates[0]
+	}
+
 	mods := make([]module.Module, 0, 5+len(a.opts.modules)+len(a.opts.capabilityRegistrations))
 	mods = append(mods,
 		foundationBuiltinCapabilityModule{},
 		connectivityBuiltinCapabilityModule{},
 		statsOtelCapabilityModule{},
-		foundationRuntimeModule{app: a},
+		foundationRuntimeModule{app: a, dependencies: a.loggerProviderDependencies(resolved)},
 		connectivityRuntimeModule{app: a},
 	)
 	for _, reg := range a.opts.capabilityRegistrations {
@@ -91,7 +99,7 @@ func (a *App) assemblyInputWithSnapshot(
 		},
 		Resolved:        resolved,
 		Snapshot:        snapshot,
-		Modules:         a.plannedModules(),
+		Modules:         a.plannedModules(resolved),
 		Overrides:       overrides,
 		ProcessDefaults: a.opts.processDefaults,
 		ConfigSourceKinds: append(
@@ -308,4 +316,31 @@ func writeDiagnosticsJSON(w http.ResponseWriter, r *http.Request, resp any) {
 		encoder.SetIndent("", "    ")
 	}
 	_ = encoder.Encode(resp)
+}
+
+func (a *App) loggerProviderDependencies(resolved settings.Resolved) []string {
+	names := resolved.CapabilityBindings[capabilities.LoggerProviderSpec.Name]
+	if len(names) == 0 {
+		return nil
+	}
+	providers := append([]module.Module{}, a.opts.modules...)
+	for _, registration := range a.opts.capabilityRegistrations {
+		providers = append(providers, capabilityRegistrationModule{reg: registration})
+	}
+	dependencies := []string{}
+	for _, provider := range providers {
+		source, ok := provider.(module.CapabilityProvider)
+		if !ok {
+			continue
+		}
+		for _, capability := range source.Capabilities() {
+			if capability.Spec.Name == capabilities.LoggerProviderSpec.Name &&
+				slices.Contains(names, capability.Name) {
+				dependencies = append(dependencies, provider.Name())
+				break
+			}
+		}
+	}
+	slices.Sort(dependencies)
+	return slices.Compact(dependencies)
 }

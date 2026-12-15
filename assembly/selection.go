@@ -285,6 +285,12 @@ func (p *planner) selectDefault(capability string) (string, string, error) {
 					return preferred, "mode:" + p.mode.Name, nil
 				}
 			}
+			// Inline logging can activate a module solely for Logs. Its other
+			// signal builders do not imply that those signals should be exported.
+			if p.input.Resolved.Logging.Outputs != nil &&
+				(capability == capTracer || capability == capMeter) {
+				return "", "", nil
+			}
 			if fallback, source, candidates, err := p.selectModuleFallbackDefault(
 				capability,
 			); err != nil {

@@ -15,8 +15,12 @@
 package app
 
 import (
+	"log"
 	"log/slog"
+	"os"
 	"sync"
+
+	otellog "go.opentelemetry.io/otel/log"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
@@ -37,12 +41,14 @@ type processDefaultsLease struct {
 
 	app *App
 
-	oldLogger     *slog.Logger
-	oldTracer     trace.TracerProvider
-	oldMeter      metric.MeterProvider
-	oldPropagator propagation.TextMapPropagator
-	oldRemote     *slog.Logger
-	oldInstance   instance.Snapshot
+	oldLogProvider  otellog.LoggerProvider
+	oldErrorHandler otel.ErrorHandler
+	oldLogger       *slog.Logger
+	oldTracer       trace.TracerProvider
+	oldMeter        metric.MeterProvider
+	oldPropagator   propagation.TextMapPropagator
+	oldRemote       *slog.Logger
+	oldInstance     instance.Snapshot
 
 	installed bool
 	released  bool
@@ -59,13 +65,15 @@ func acquireProcessDefaultsLease(app *App) (*processDefaultsLease, error) {
 		return app.processDefaultsLease, nil
 	}
 	lease := &processDefaultsLease{
-		app:           app,
-		oldLogger:     slog.Default(),
-		oldTracer:     otel.GetTracerProvider(),
-		oldMeter:      otel.GetMeterProvider(),
-		oldPropagator: otel.GetTextMapPropagator(),
-		oldRemote:     remotelog.Logger(),
-		oldInstance:   instance.ProcessDefaultSnapshot(),
+		app:             app,
+		oldLogProvider:  otel.GetLoggerProvider(),
+		oldErrorHandler: otel.GetErrorHandler(),
+		oldLogger:       slog.Default(),
+		oldTracer:       otel.GetTracerProvider(),
+		oldMeter:        otel.GetMeterProvider(),
+		oldPropagator:   otel.GetTextMapPropagator(),
+		oldRemote:       remotelog.Logger(),
+		oldInstance:     instance.ProcessDefaultSnapshot(),
 	}
 	processDefaultsOwner = app
 	if app != nil {
@@ -82,6 +90,12 @@ func (lease *processDefaultsLease) install(snapshot *Snapshot) {
 	defer lease.mu.Unlock()
 	if lease.released {
 		return
+	}
+	// SDK diagnostics must never re-enter an exporting slog handler.
+	diagnostic := log.New(os.Stderr, "otel: ", log.LstdFlags)
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { diagnostic.Print(err) }))
+	if snapshot.LoggerProvider != nil {
+		otel.SetLoggerProvider(snapshot.LoggerProvider)
 	}
 	if snapshot.Logger != nil {
 		slog.SetDefault(snapshot.Logger)
@@ -126,6 +140,10 @@ func (lease *processDefaultsLease) release() {
 	lease.mu.Unlock()
 
 	if installed {
+		if otel.GetLoggerProvider() != lease.oldLogProvider {
+			otel.SetLoggerProvider(lease.oldLogProvider)
+		}
+		otel.SetErrorHandler(lease.oldErrorHandler)
 		if oldLogger != nil {
 			slog.SetDefault(oldLogger)
 		}

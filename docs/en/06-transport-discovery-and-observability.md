@@ -298,6 +298,73 @@ ints, err := module.ResolveOrdered[interceptor.UnaryServerInterceptorProvider](
 
 The logger system is split into handler builders, writer builders, and logger core. Built-in logger handler and writer capabilities are `NamedOne`; the runtime resolves the configured names through explicit capability bindings, never by taking the first candidate.
 
+
+### Native Logs and ordered outputs
+
+Logging configuration can describe destinations directly:
+
+```yaml
+yggdrasil:
+  observability:
+    logging:
+      level: info
+      outputs:
+        - type: json
+        - type: otel
+          provider: otlp
+    telemetry:
+      tracer: otlp
+      meter: otlp
+      providers:
+        otlp:
+          endpoint: collector:4317
+          resource:
+            deployment.environment: production
+```
+
+Register the ecosystem OTLP module explicitly. An `otel` output selects one
+`LoggerProviderSpec` builder; the provider module initializes before foundation
+constructs the provider. Each App owns one selected native LoggerProvider.
+Business code uses `Runtime.Logger()` and can retrieve `log.LoggerProvider` with
+`Runtime.Lookup(&provider)` without changing the Runtime interface.
+
+Outputs are ordered. `text` and `json` default to console; inline
+`writer: {type: file, filename: ./logs/app.jsonl}` selects a rotating file.
+`level` defaults to `info`; each output can override it. `add_source` and local
+`add_trace` default to false. Native Logs always use Context for trace/span
+correlation, including unsampled spans; they do not add duplicate trace strings.
+An App supports at most one `otel` output and it must name its provider. Use the
+Collector to distribute logs to multiple destinations. Keep only the `otel`
+entry for OTLP-only operation, or omit it for local-only operation. Trace and
+Metric export remain explicit selections; activating Logs does not select their
+provider builders by availability.
+
+Omitted `outputs` retains the legacy default handler and mode selection. An
+explicit empty list is invalid. Mixing `outputs` with `handlers` or `writers`
+is invalid. Legacy handler/writer configuration and public constructors remain
+available. Compatibility conversion occurs during assembly, not on each log.
+
+Global/output levels and `remote_level` can reload. Cached and derived loggers
+share atomic level state; prepare validates, commit changes thresholds, and
+rollback restores them. Output structure, source/trace options, writer settings
+and OTLP connection settings require restart. Level reload does not reconstruct
+writers, exporters, queues or providers.
+
+A single destination returns its handler directly. Multiple destinations use
+Go 1.26 `slog.NewMultiHandler`; local sinks execute synchronously and each pays
+its own encoding/write costs. Native Logs use the official `otelslog` bridge
+and the SDK batch queue (2048 records, 512 per batch, 1 second interval by
+default). No framework queue, retry worker or JSON roundtrip is added. The
+bounded queue counts records, not bytes; attribute sizes affect memory. The
+pinned SDK drops oldest queued logs under saturation. Delivery/loss must be
+measured with enqueue latency. SDK export errors use independent stderr
+diagnostics in process-default mode so they cannot re-enter OTLP logging.
+
+Stop terminates business producers before shutting down other telemetry,
+then drains Logs and closes owned files. Failed initialization releases created
+resources; repeated Stop does not close them again. Unselected OTLP creates no
+exporter, queue or background worker.
+
 ### 10.2 Tracer / Meter
 
 TracerProvider and MeterProvider builders are `NamedOne` capabilities selected by `yggdrasil.observability.telemetry.tracer` and `yggdrasil.observability.telemetry.meter`. Multiple available providers are fine; an unknown selected provider fails during planning or runtime preparation.

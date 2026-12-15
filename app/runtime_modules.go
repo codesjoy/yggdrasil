@@ -41,6 +41,7 @@ import (
 // --- CapabilitySpec declarations ---
 
 var (
+	loggerProviderCapabilitySpec          = capabilities.LoggerProviderSpec
 	loggerHandlerCapabilitySpec           = capabilities.LoggerHandlerSpec
 	loggerWriterCapabilitySpec            = capabilities.LoggerWriterSpec
 	tracerProviderCapabilitySpec          = capabilities.TracerProviderSpec
@@ -265,20 +266,23 @@ func (connectivityBuiltinCapabilityModule) Capabilities() []module.Capability {
 // --- Module structs ---
 
 type foundationRuntimeModule struct {
+	dependencies []string
 	appLocalStaticModule
 	app *App
 }
+
+func (m foundationRuntimeModule) DependsOn() []string { return slices.Clone(m.dependencies) }
 
 func (m foundationRuntimeModule) Name() string { return "foundation.runtime" }
 
 func (m foundationRuntimeModule) ConfigPath() string { return "yggdrasil" }
 
-func (m foundationRuntimeModule) Init(context.Context, config.View) error {
+func (m foundationRuntimeModule) Init(ctx context.Context, _ config.View) error {
 	next, err := m.app.buildFoundationRuntimeSnapshot()
 	if err != nil {
 		return err
 	}
-	if err := m.app.applyRuntimeAdapters(next); err != nil {
+	if err := m.app.applyRuntimeAdapters(next, ctx); err != nil {
 		return err
 	}
 	m.app.commitFoundationSnapshot(next)
@@ -295,7 +299,11 @@ func (m foundationRuntimeModule) PrepareReload(
 	}
 	current := m.app.currentRuntimeSnapshot()
 	if current != nil {
-		if err := m.app.configureSnapshotLogging(next); err != nil {
+		next.Logger = current.Logger
+		next.RemoteLogger = current.RemoteLogger
+		next.LoggerProvider = current.LoggerProvider
+		next.logging = current.logging
+		if _, _, err := loggingLevels(next.Resolved.Logging); err != nil {
 			return nil, err
 		}
 		next.TracerProvider = current.TracerProvider
@@ -373,14 +381,14 @@ func (m connectivityRuntimeModule) Init(context.Context, config.View) error {
 }
 
 func (m connectivityRuntimeModule) PrepareReload(
-	context.Context,
-	config.View,
+	ctx context.Context,
+	_ config.View,
 ) (module.ReloadCommitter, error) {
 	next, restartRequired, err := m.app.buildRuntimeSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	preparedAdapters, err := m.app.prepareRuntimeAdapters(next)
+	preparedAdapters, err := m.app.prepareRuntimeAdapters(next, ctx)
 	if err != nil {
 		return nil, err
 	}

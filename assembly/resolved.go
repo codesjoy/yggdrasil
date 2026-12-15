@@ -27,12 +27,12 @@ func (p *planner) buildEffectiveResolved() (settings.Resolved, error) {
 	}
 	declared := cloneBindings(p.input.Resolved.DeclaredCapabilityBindings)
 
-	if value, ok := p.selectedDefaults[capLoggerHandler]; ok {
+	if value, ok := p.selectedDefaults[capLoggerHandler]; ok && effective.Logging.Outputs == nil {
 		spec := effective.Logging.Handlers["default"]
 		spec.Type = value
 		effective.Logging.Handlers["default"] = spec
 	}
-	if value, ok := p.selectedDefaults[capLoggerWriter]; ok {
+	if value, ok := p.selectedDefaults[capLoggerWriter]; ok && effective.Logging.Outputs == nil {
 		spec := effective.Logging.Writers["default"]
 		spec.Type = value
 		effective.Logging.Writers["default"] = spec

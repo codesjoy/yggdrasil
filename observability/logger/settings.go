@@ -29,8 +29,26 @@ type WriterSpec struct {
 	Config map[string]any `mapstructure:"config"`
 }
 
+// OutputSpec describes one ordered logging destination.
+type OutputSpec struct {
+	Type      string           `mapstructure:"type"`
+	Level     string           `mapstructure:"level"`
+	Provider  string           `mapstructure:"provider"`
+	AddSource bool             `mapstructure:"add_source"`
+	AddTrace  bool             `mapstructure:"add_trace"`
+	Writer    OutputWriterSpec `mapstructure:"writer"`
+}
+
+// OutputWriterSpec configures an inline local writer.
+type OutputWriterSpec struct {
+	Type   string         `mapstructure:"type"`
+	Config map[string]any `mapstructure:",remain"`
+}
+
 // Settings contains framework logging settings resolved by the assembly layer.
 type Settings struct {
+	Level        string                    `mapstructure:"level"`
+	Outputs      []OutputSpec              `mapstructure:"outputs"`
 	Handlers     map[string]HandlerSpec    `mapstructure:"handlers"`
 	Writers      map[string]WriterSpec     `mapstructure:"writers"`
 	Interceptors map[string]map[string]any `mapstructure:"interceptors"`
