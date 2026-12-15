@@ -96,6 +96,7 @@ func Compile(root Root) (Resolved, error) {
 	defaultClientSettings := fw.Clients.Defaults.ServiceSettings
 	if items, ok := normalizeExtensionOrderList(fw.Extensions.Interceptors.UnaryClient); ok {
 		defaultClientSettings.Interceptors.Unary = items
+		resolved.Root.Yggdrasil.Clients.Defaults.Interceptors.Unary = items
 		resolved.OrderedExtensions.UnaryClient = append([]string(nil), items...)
 	}
 	if items, ok := normalizeExtensionOrderList(fw.Extensions.Interceptors.StreamClient); ok {

@@ -1195,3 +1195,12 @@ func (*testResolver) Type() string                           { return "test" }
 func ptr[T any](v T) *T {
 	return &v
 }
+
+func TestUnaryClientExtensionBecomesDefaultBinding(t *testing.T) {
+	var root Root
+	root.Yggdrasil.Extensions.Interceptors.UnaryClient = []any{"audit"}
+	resolved, err := Compile(root)
+	require.NoError(t, err)
+	require.Equal(t, []string{"audit"}, resolved.Root.Yggdrasil.Clients.Defaults.Interceptors.Unary)
+	require.Contains(t, resolved.CapabilityBindings["rpc.interceptor.unary_client"], "audit")
+}

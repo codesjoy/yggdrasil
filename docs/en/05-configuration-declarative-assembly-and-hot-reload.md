@@ -344,3 +344,7 @@ yggdrasil:
 - If `AmbiguousDefault` occurs, explicitly configure a provider or disable candidates.
 - If `UnknownExplicitBinding` occurs, check whether the referenced module was
   registered and whether the provider name is correct.
+
+## Default client interceptors
+
+`yggdrasil.extensions.interceptors.unary_client` sets the default client chain. When overriding the chain per service, assign each quota to one consumer per stage. Modules subscribe to their own policy resources.

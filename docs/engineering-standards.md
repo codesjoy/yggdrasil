@@ -734,3 +734,7 @@ An AI-assisted change is held to the same rules as a human one.
 - When the repository, its tests, and the requested change disagree, follow the
   existing code unless the change explicitly updates the affected contract and
   its regression coverage.
+
+## Data plane ownership
+
+Core owns extension selection and request lifecycle. Ecosystem modules own control plane connections, resource formats, algorithms and per-App state. Use the existing discovery, balancer, interceptor and middleware contracts. A pick must release resources exactly once on completion or cancellation.

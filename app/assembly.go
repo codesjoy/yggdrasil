@@ -44,7 +44,7 @@ func (pa *preparedAssembly) Close(ctx context.Context) error {
 }
 
 func (a *App) plannedModules() []module.Module {
-	mods := make([]module.Module, 0, 4+len(a.opts.modules)+len(a.opts.capabilityRegistrations))
+	mods := make([]module.Module, 0, 5+len(a.opts.modules)+len(a.opts.capabilityRegistrations))
 	mods = append(mods,
 		foundationBuiltinCapabilityModule{},
 		connectivityBuiltinCapabilityModule{},

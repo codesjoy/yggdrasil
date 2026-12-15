@@ -361,3 +361,7 @@ Yggdrasil v3 focuses on a strict modular kernel plus a practical high-level boot
 ```text
 explicit kernel + planned assembly + runtime-ready business composition
 ```
+
+## Data plane extensions
+
+Choose a resolver, balancer and interceptors per service. For example, use Polaris discovery, round robin selection and an xDS rate limiting interceptor. The ecosystem modules own their rules.

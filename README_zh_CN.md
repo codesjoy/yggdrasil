@@ -358,3 +358,7 @@ Yggdrasil v3 的核心方向是严格模块化内核与实用高层 Bootstrap �
 ```text
 显式内核 + 可规划装配 + RuntimeReady 后业务组合
 ```
+
+## 数据面扩展
+
+应用可以按服务选择 Resolver、Balancer 和拦截器。例如用 Polaris 发现实例、用默认轮询选址，再通过 xDS 拦截器限流。规则由对应的 ecosystem 模块管理。

@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/codesjoy/yggdrasil/v3/transport/runtime/client/balancer"
+
 	"github.com/codesjoy/pkg/utils/xsync"
 	"github.com/stretchr/testify/require"
 
@@ -149,4 +151,52 @@ func TestClientInvokeCapturesResponseMetadata(t *testing.T) {
 	trailer, ok := metadata.FromTrailerCtx(ctx)
 	require.True(t, ok)
 	require.Equal(t, []string{"done"}, trailer.Get("x-trailer"))
+}
+
+type cancellablePick struct {
+	*mockPickResult
+	cancels int
+}
+
+func (p *cancellablePick) Cancel() { p.cancels++ }
+
+type trackingPicker struct {
+	pick *cancellablePick
+}
+
+func (p *trackingPicker) Next(balancer.RPCInfo) (balancer.PickResult, error) {
+	return p.pick, nil
+}
+
+func TestUnaryAbortsReleasePick(t *testing.T) {
+	remoteClient := newMockRemoteClient("a", remote.Ready)
+	result := &cancellablePick{mockPickResult: newMockPickResult(remoteClient)}
+	picker := &trackingPicker{pick: result}
+	cli := &client{ctx: t.Context(), resolvedEvent: xsync.NewEvent()}
+	cli.resolvedEvent.Fire()
+	cli.pickerSnap.Store(&pickerSnap{picker: picker, blockingCh: make(chan struct{})})
+	remoteClient.newStreamFunc = func(context.Context, *stream.Desc, string) (stream.ClientStream, error) { panic("interrupted") }
+	require.Panics(t, func() { _ = cli.Invoke(t.Context(), "method", nil, nil) })
+	require.Equal(t, 1, result.cancels)
+	remoteClient.newStreamFunc = func(ctx context.Context, _ *stream.Desc, _ string) (stream.ClientStream, error) {
+		st := newMockClientStream(ctx)
+		st.SetSendErr(io.EOF)
+		return st, nil
+	}
+	require.ErrorIs(t, cli.Invoke(t.Context(), "method", nil, nil), io.EOF)
+	require.Equal(t, 2, result.cancels)
+	remoteClient.SetState(remote.Idle)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := cli.pick(true, balancer.RPCInfo{Ctx: ctx})
+	require.Error(t, err)
+	require.Equal(t, 3, result.cancels)
+}
+
+func TestNewStreamErrorReturnsNilInterface(t *testing.T) {
+	cli := &client{ctx: t.Context(), resolvedEvent: xsync.NewEvent()}
+	cli.resolvedEvent.Fire()
+	st, err := cli.NewStream(t.Context(), &stream.Desc{}, "method")
+	require.ErrorIs(t, err, ErrClientClosing)
+	require.True(t, st == nil)
 }

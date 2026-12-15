@@ -49,6 +49,18 @@ func (c *client) newStream(
 	desc *stream.Desc,
 	method string,
 ) (stream.ClientStream, error) {
+	st, err := c.openStream(ctx, desc, method)
+	if err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+func (c *client) openStream(
+	ctx context.Context,
+	desc *stream.Desc,
+	method string,
+) (*clientStream, error) {
 	if err := c.waitForResolved(ctx); err != nil {
 		return nil, err
 	}
@@ -63,7 +75,7 @@ func (c *client) newStream(
 			return nil, err
 		}
 
-		st, err := r.RemoteClient().NewStream(ctx, desc, method)
+		st, err := openPickedStream(ctx, r, desc, method)
 		if err == nil {
 			return &clientStream{
 				desc:         desc,
@@ -87,7 +99,7 @@ func (c *client) newStream(
 }
 
 func (c *client) invoke(ctx context.Context, method string, args, reply interface{}) error {
-	cs, err := c.newStream(
+	cs, err := c.openStream(
 		ctx,
 		&stream.Desc{ServerStreams: false, ClientStreams: false},
 		method,
@@ -95,9 +107,38 @@ func (c *client) invoke(ctx context.Context, method string, args, reply interfac
 	if err != nil {
 		return err
 	}
+	// A panic or early EOF bypasses the normal stream report path.
+	defer func() {
+		if cs.reported.CompareAndSwap(false, true) {
+			cancelPick(cs.pickResult)
+		}
+	}()
 	if err = cs.SendMsg(args); err != nil {
 		return err
 	}
 	err = cs.RecvMsg(reply)
 	return err
+}
+
+func cancelPick(p balancer.PickResult) {
+	if c, ok := p.(interface{ Cancel() }); ok {
+		c.Cancel()
+	}
+}
+
+func openPickedStream(
+	ctx context.Context,
+	p balancer.PickResult,
+	desc *stream.Desc,
+	method string,
+) (stream.ClientStream, error) {
+	returned := false
+	defer func() {
+		if !returned {
+			cancelPick(p)
+		}
+	}()
+	st, err := p.RemoteClient().NewStream(ctx, desc, method)
+	returned = true
+	return st, err
 }

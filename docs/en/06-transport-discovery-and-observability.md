@@ -391,3 +391,7 @@ Unmarshal retains first-value decoding, trailing-data behavior, and `io.EOF` for
 whitespace-only input. MIME fast paths accept complete known forms; other values
 still use MIME parsing. Invalid forced template versions report
 `ErrTemplateVersionNotFound` instead of silently selecting an empty template.
+
+## Composing data planes
+
+Modules provide registries, resolvers, balancers, interceptors and REST middleware. Use unary interceptors for service policies. The balancer owns instance policies and the candidate set. Each pick completes once. If a connection becomes unavailable or a call aborts, the client invokes an optional `Cancel()` to release resources.

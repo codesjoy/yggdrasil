@@ -125,6 +125,7 @@ func (c *client) pick(failFast bool, info balancer.RPCInfo) (balancer.PickResult
 		}
 
 		if pickResult.RemoteClient().State() != remote.Ready {
+			cancelPick(pickResult)
 			ch = pg.blockingCh
 			continue
 		}

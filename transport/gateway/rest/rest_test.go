@@ -30,6 +30,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/code"
@@ -1082,5 +1084,23 @@ func TestServeMux_RPCHandle_InvalidResponse(t *testing.T) {
 			defer func() { _ = resp.Body.Close() }()
 			assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 		})
+	}
+}
+
+func TestRetryMetadataOnGatewayError(t *testing.T) {
+	mux := &ServeMux{}
+	ctx := marshaler.WithOutboundContext(t.Context(), marshaler.NewJSONPbMarshalerWithConfig(nil))
+	st := rpcstatus.New(code.Code_UNAVAILABLE, "temporarily unavailable").
+		WithDetails(&errdetails.ErrorInfo{Reason: "BUSY", Domain: "test.service", Metadata: map[string]string{"retry_after_ms": "1501"}})
+	for _, delay := range []string{"2", "5"} {
+		if delay == "5" {
+			ctx = metadata.WithStreamContext(ctx)
+			require.NoError(t, metadata.SetHeader(ctx, metadata.Pairs("retry-after", delay)))
+		}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(ctx, "GET", "/", nil)
+		mux.errorHandler(w, r, st)
+		require.Equal(t, 503, w.Code)
+		require.Equal(t, delay, w.Header().Get("Retry-After"))
 	}
 }

@@ -156,3 +156,7 @@ Before merging a new module or provider, verify:
 - default selection can be explained;
 - reload failures can roll back or mark restart-required;
 - diagnostics contain enough context for troubleshooting.
+
+## Data plane boundaries
+
+Round robin only selects endpoints. Modules allocate connections and policy state on demand. REST preserves an RPC `Retry-After` header and otherwise rounds positive `retry_after_ms` values up to seconds.

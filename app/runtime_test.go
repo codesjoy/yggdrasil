@@ -845,7 +845,19 @@ func TestRuntimeSnapshotTransportProvidersBuildClientsAndServersFromExplicitBuil
 }
 
 func TestNewClientConcurrentWithStop(t *testing.T) {
-	a, _ := newInitializedAppWithConfig(t, "client-stop", minimalV3Config("grpc"))
+	data := minimalV3Config("grpc")
+	data["yggdrasil"].(map[string]any)["clients"] = map[string]any{
+		"services": map[string]any{
+			"svc": map[string]any{
+				"remote": map[string]any{
+					"endpoints": []any{
+						map[string]any{"address": "127.0.0.1:18080", "protocol": "http"},
+					},
+				},
+			},
+		},
+	}
+	a, _ := newInitializedAppWithConfig(t, "client-stop", data)
 	t.Cleanup(func() { _ = a.Stop(context.Background()) })
 	start := make(chan struct{})
 	results := make(chan error, 16)
@@ -910,4 +922,13 @@ func TestStopWaitsForClientConstructionBeforeClosingProviders(t *testing.T) {
 	unblock()
 	require.ErrorIs(t, <-clientDone, buildErr)
 	require.NoError(t, <-stopDone)
+}
+
+func TestMissingEndpointsIsNotRestart(t *testing.T) {
+	a, m := newInitializedAppWithConfig(t, "no-endpoints", minimalV3Config("grpc"))
+	defer m.Close()
+	defer a.Stop(t.Context())
+	_, err := a.NewClient(t.Context(), "missing")
+	require.ErrorContains(t, err, "no endpoints provided")
+	require.NotErrorIs(t, err, errRestartUnsupported)
 }

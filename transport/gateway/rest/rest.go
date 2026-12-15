@@ -547,6 +547,21 @@ func (s *ServeMux) errorHandler(w http.ResponseWriter, r *http.Request, err erro
 
 	w.Header().Del("Trailer")
 	w.Header().Del("Transfer-Encoding")
+	if header, ok := metadata.FromHeaderCtx(ctx); ok {
+		if retryAfter := header.Get("retry-after"); len(retryAfter) > 0 {
+			w.Header().Set("Retry-After", retryAfter[0])
+		}
+	}
+	if w.Header().Get("Retry-After") == "" {
+		if ms, err := strconv.ParseInt(
+			st.Metadata()["retry_after_ms"],
+			10,
+			64,
+		); err == nil &&
+			ms > 0 {
+			w.Header().Set("Retry-After", strconv.FormatInt(1+(ms-1)/1000, 10))
+		}
+	}
 
 	contentType := outbound.ContentType(pb)
 	w.Header().Set("Content-Type", contentType)
