@@ -108,9 +108,10 @@ tasks:
           fi
 
   go:lint:
-    desc: Run golangci-lint once per module
+    desc: Check formatting and run golangci-lint once per module
     deps: [tools:check]
     cmds:
+      - task: fmt:check
       - for: {var: MODULES}
         cmd: 'cd "{{.ITEM}}" && GOWORK=off "{{.TOOL_DIR}}/golangci-lint{{exeExt}}" run --config="{{.GOLANGCI_LINT_CONFIG}}"{{if .EXCLUDE_TESTS}} --exclude="{{.EXCLUDE_TESTS}}"{{end}} ./...'
 
@@ -295,9 +296,8 @@ tasks:
   # ----------------------------------------------------------- merge gates ---
 
   check:fast:
-    desc: 'Fast gate: fmt:check + go:lint + test'
+    desc: 'Fast gate: go:lint (format and lint) + test'
     cmds:
-      - task: fmt:check
       - task: go:lint
       - task: test
 

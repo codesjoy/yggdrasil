@@ -92,11 +92,11 @@ it pins the tools into `./bin` and installs the git hooks.
 
 ```sh
 task fmt:check        # verify formatting without rewriting
-task go:lint          # run the configured golangci-lint profile per module
+task go:lint          # check formatting and run the configured linter per module
 task test             # unit tests, examples excluded by default
 task coverage         # coverage gate (COVERAGE=80, non-example modules only)
 task deps:tidy:check  # verify go.mod/go.sum are tidy
-task check:fast       # fmt:check + go:lint + test
+task check:fast       # go:lint (format + lint) + test
 task check            # check:fast + coverage + deps:tidy:check
 task check:strict     # check + race tests, examples included
 task doctor           # toolchain, pinned tools, git hooks

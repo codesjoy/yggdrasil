@@ -221,7 +221,8 @@ Use this table to choose an extension point:
 ### 3.1 Formatting Authority
 
 - All Go code **MUST** be formatted by the `golangci-lint` formatters: `gofmt`,
-  `gofumpt`, `goimports`, and `golines`. `task fmt:check` **MUST** pass.
+  `gofumpt`, `goimports`, and `golines`. `task go:lint` **MUST** pass its
+  formatting check; `task fmt:check` remains available for a standalone check.
 - Standalone `gofmt`, `gofumpt`, and `goimports` binaries **MUST NOT** be used.
   `golangci-lint` is the single formatting authority, so `task fmt` and
   `task go:lint` can never disagree.
@@ -624,11 +625,11 @@ authoritative Hub checklist.
 ```sh
 task setup            # install the pinned tools and the git hooks (once per clone)
 task fmt:check        # verify formatting without rewriting
-task go:lint          # run the configured golangci-lint profile per module
+task go:lint          # check formatting and run the configured linter per module
 task test             # unit tests, examples excluded by default
 task coverage         # coverage gate (COVERAGE=80, non-example modules only)
 task deps:tidy:check  # verify go.mod/go.sum are tidy
-task check:fast       # fmt:check + go:lint + test
+task check:fast       # go:lint (format + lint) + test
 task check            # check:fast + coverage + deps:tidy:check
 task check:strict     # check + race tests, examples included
 task doctor           # toolchain, pinned tools, git hooks
