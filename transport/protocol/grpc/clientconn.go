@@ -25,6 +25,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/codesjoy/yggdrasil/v3/rpc/call"
+	gstats "google.golang.org/grpc/stats"
+
 	ggrpc "google.golang.org/grpc"
 	gresolver "google.golang.org/grpc/connectivity"
 	gkeepalive "google.golang.org/grpc/keepalive"
@@ -74,6 +77,9 @@ func ClientProviderWithSettings(
 			cfg := &resolved.Client
 			if serviceCfg, ok := resolved.ClientServices[serviceName]; ok {
 				cfg = &serviceCfg
+			}
+			if err := applyEndpointAuthority(cfg, endpoint); err != nil {
+				return nil, err
 			}
 			cfg.setDefault(serviceName)
 
@@ -190,6 +196,7 @@ func buildClientDialOptionsWithProfiles(
 
 	opts := []ggrpc.DialOption{
 		ggrpc.WithTransportCredentials(creds),
+		ggrpc.WithStatsHandler(peerStatusHandler{}),
 		ggrpc.WithContextDialer(dialer),
 		ggrpc.WithConnectParams(grpcConnectParams(cfg)),
 		ggrpc.WithDisableHealthCheck(),
@@ -414,3 +421,35 @@ func defaultGRPCCallOptions(cfg *ClientConfig) []ggrpc.CallOption {
 }
 
 var defaultUnaryStreamDesc ggrpc.StreamDesc
+
+// Keep peer evidence independent of the configured metrics and tracing handlers.
+type peerStatusHandler struct{}
+
+func (peerStatusHandler) TagRPC(ctx context.Context, _ *gstats.RPCTagInfo) context.Context {
+	return ctx
+}
+
+func (peerStatusHandler) TagConn(ctx context.Context, _ *gstats.ConnTagInfo) context.Context {
+	return ctx
+}
+func (peerStatusHandler) HandleConn(context.Context, gstats.ConnStats) {}
+func (peerStatusHandler) HandleRPC(ctx context.Context, event gstats.RPCStats) {
+	if _, ok := event.(*gstats.InTrailer); ok {
+		call.MarkUpstream(ctx)
+	}
+}
+
+func applyEndpointAuthority(cfg *ClientConfig, endpoint resolver.Endpoint) error {
+	if cfg == nil || endpoint == nil {
+		return errors.New("gRPC endpoint is nil")
+	}
+	authority, _ := endpoint.GetAttributes()[resolver.AttributeAuthority].(string)
+	if authority == "" {
+		return nil
+	}
+	if cfg.Transport.Authority != "" && cfg.Transport.Authority != authority {
+		return errors.New("endpoint authority conflicts with gRPC transport authority")
+	}
+	cfg.Transport.Authority = authority
+	return nil
+}

@@ -388,6 +388,9 @@ func (m connectivityRuntimeModule) PrepareReload(
 	if err != nil {
 		return nil, err
 	}
+	if err = next.validateClients(); err != nil {
+		return nil, err
+	}
 	preparedAdapters, err := m.app.prepareRuntimeAdapters(next, ctx)
 	if err != nil {
 		return nil, err

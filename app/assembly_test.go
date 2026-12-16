@@ -16,6 +16,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -23,6 +24,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/codesjoy/yggdrasil/v3/rpc/call"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1188,4 +1191,70 @@ func TestReloadUpdatesPlanHashesAndDiffDiagnostics(t *testing.T) {
 	require.Equal(t, app.lastPlanResult.Hash, diag.CurrentSpecHash)
 	require.Same(t, app.assemblySpec, diag.LastStableSpec)
 	require.Equal(t, initialHash, diag.LastStableSpecHash)
+}
+
+type governanceTestModule string
+
+func (m governanceTestModule) Name() string          { return string(m) }
+func (m governanceTestModule) GovernanceStatus() any { return map[string]int{"allowed": 3} }
+func (m governanceTestModule) GovernanceChecks(call.Binding) ([]string, error) {
+	return []string{"quota"}, nil
+}
+
+func TestGovernanceStatus(t *testing.T) {
+	token := rand.Text()
+	cfg := assemblyTestConfig(false)
+	settings := cfg["yggdrasil"].(map[string]any)["admin"].(map[string]any)["governor"].(map[string]any)
+	settings["expose_governance"] = true
+	settings["auth"] = map[string]any{"token": token}
+	a, err := New(
+		"governance",
+		WithConfigManager(newTestManager(t, cfg)),
+		WithModules(
+			testTransportModule{recorder: newTransportRecorder()},
+			governanceTestModule("native"),
+		),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = a.Stop(context.Background()) })
+	require.NoError(
+		t,
+		a.ComposeAndInstall(
+			t.Context(),
+			func(Runtime) (*BusinessBundle, error) { return &BusinessBundle{}, nil },
+		),
+	)
+	a.currentRuntimeSnapshot().governance = []call.Contributor{governanceTestModule("native")}
+	snap := a.currentRuntimeSnapshot().Copy()
+	snap.governance = append(snap.governance, governanceTestModule("other"))
+	require.ErrorContains(t, snap.ValidateClient("sample"), "duplicate quota")
+	_ = serveGovernorAsync(t, a.opts.governor)
+	waitGovernorStarted(t, a.opts.governor)
+	t.Cleanup(func() { _ = a.opts.governor.Stop() })
+	for _, tc := range []struct {
+		method string
+		auth   bool
+		code   int
+	}{{"GET", false, 401}, {"POST", true, 405}, {"GET", true, 200}} {
+		req, err := http.NewRequestWithContext(
+			t.Context(),
+			tc.method,
+			"http://"+a.opts.governor.Info().Address+"/governance/v1/status",
+			nil,
+		)
+		require.NoError(t, err)
+		if tc.auth {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.Equal(t, tc.code, resp.StatusCode)
+		if tc.code == 200 {
+			require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+			var d map[string]map[string]int
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+			require.Equal(t, 3, d["native"]["allowed"])
+		}
+		require.NoError(t, resp.Body.Close())
+	}
 }

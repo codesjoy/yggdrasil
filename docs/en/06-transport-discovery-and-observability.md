@@ -461,4 +461,18 @@ still use MIME parsing. Invalid forced template versions report
 
 ## Composing data planes
 
+Choose the control-to-data-plane path from the capabilities the governance owner provides:
+
+- When a governance vendor provides a complete control plane and a capable native data-plane SDK, use the vendor module directly. Polaris discovery, routing, quota and circuit breaking do not require xDS or an ADS connection.
+- When Yggdrasil must execute policies in its own request path, use xDS as the standardized control-plane-to-application resource protocol. A control-plane-specific adapter may translate the source model into xDS resources, then let the Yggdrasil xDS resolver, balancer and interceptors execute them.
+- Keep these paths independent by service, stage and scope. Do not install two owners for the same logical check. Assembly validates duplicate outbound quota or service-breaker ownership; a mixed configuration can use Polaris discovery with xDS quota, or xDS discovery with Polaris SDK quota.
+
+Core owns the logical RPC and Attempt lifecycle, cancellation cleanup, transport result classification and exactly-once completion. Modules keep their native policy algorithms and result mapping. A picker decision such as weighted-cluster selection is retained across transport attempts for one logical RPC; each accepted endpoint pick still releases its own resources once.
+
+`yggdrasil.admin.governor.expose_governance` enables the read-only `GET /governance/v1/status` endpoint and requires governor authentication, including on loopback. xDS diagnostics distinguish ADS connection state, received/accepted response versions, active resources and observed rule decisions. Polaris diagnostics report SDK call outcomes; a rule version is `unknown` unless the SDK exposes one. These observations establish receipt, activation and execution separately.
+
+Compatibility is measured at the boundaries, not inferred from successful parsing: grpc-go v1.83.2 transport differential tests, captured Istio 1.32.1 LDS/RDS/CDS/EDS resources, and Polaris Standalone v1.18.1 with polaris-go v1.8.0 for native-only and both mixed discovery directions. The current xDS listener path fails closed on transport sockets, including Istio `ISTIO_MUTUAL`/`STRICT` mTLS, until certificate-provider mapping and rotation are implemented. It does not silently downgrade those resources to plaintext.
+
+A control-plane adapter should be versioned, validate references and semantic support before publishing, and leave the previous snapshot active when translation fails. Global quotas must not be translated into per-process limits. A runnable reference adapter is an example contract, not a production universal converter.
+
 Modules provide registries, resolvers, balancers, interceptors and REST middleware. Use unary interceptors for service policies. The balancer owns instance policies and the candidate set. Each pick completes once. If a connection becomes unavailable or a call aborts, the client invokes an optional `Cancel()` to release resources.

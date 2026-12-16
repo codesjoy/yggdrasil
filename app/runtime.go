@@ -23,6 +23,8 @@ import (
 	"maps"
 	"reflect"
 
+	"github.com/codesjoy/yggdrasil/v3/rpc/call"
+
 	internallifecycle "github.com/codesjoy/yggdrasil/v3/app/internal/lifecycle"
 	internalruntime "github.com/codesjoy/yggdrasil/v3/app/internal/runtime"
 	yassembly "github.com/codesjoy/yggdrasil/v3/assembly"
@@ -802,6 +804,14 @@ func (a *App) newRuntimeSnapshot() (
 	next := base.Copy()
 	next.Identity = publicIdentity(a.identity)
 	next.Resolved = resolved
+	next.governance = nil
+	if planResult != nil {
+		for _, m := range planResult.Modules {
+			if c, ok := m.(call.Contributor); ok {
+				next.governance = append(next.governance, c)
+			}
+		}
+	}
 	if next.Logger == nil {
 		handler, err := next.BuildDefaultLoggerHandler()
 		if err != nil {

@@ -16,7 +16,10 @@ package client
 
 import (
 	"context"
+	"sync"
 	"time"
+
+	"github.com/codesjoy/yggdrasil/v3/rpc/call"
 
 	"github.com/codesjoy/yggdrasil/v3/rpc/metadata"
 	"github.com/codesjoy/yggdrasil/v3/rpc/stream"
@@ -25,7 +28,7 @@ import (
 
 // Invoke performs a unary RPC and returns after the response is received into reply.
 func (c *client) Invoke(ctx context.Context, method string, args, reply interface{}) error {
-	ctx = metadata.WithStreamContext(ctx)
+	ctx = call.Begin(metadata.WithStreamContext(ctx))
 	if c.unaryInterceptor != nil {
 		return c.unaryInterceptor(ctx, method, args, reply, c.invoke)
 	}
@@ -38,6 +41,7 @@ func (c *client) NewStream(
 	desc *stream.Desc,
 	method string,
 ) (stream.ClientStream, error) {
+	ctx = call.Begin(ctx)
 	if c.streamInterceptor != nil {
 		return c.streamInterceptor(ctx, desc, method, c.newStream)
 	}
@@ -62,6 +66,7 @@ func (c *client) openStream(
 	method string,
 ) (*clientStream, error) {
 	if err := c.waitForResolved(ctx); err != nil {
+		call.Reject(ctx, err)
 		return nil, err
 	}
 	pickInfo := balancer.RPCInfo{
@@ -72,26 +77,32 @@ func (c *client) openStream(
 	for {
 		r, err := c.pick(c.fastFail, pickInfo)
 		if err != nil {
+			call.Reject(ctx, err)
 			return nil, err
 		}
 
-		st, err := openPickedStream(ctx, r, desc, method)
+		attemptCtx, attempt := call.BeginAttempt(ctx)
+		st, err := openPickedStream(attemptCtx, r, desc, method)
 		if err == nil {
-			return &clientStream{
+			cs := &clientStream{
 				desc:         desc,
 				ClientStream: st,
-				pickResult:   r,
-			}, nil
+				pickResult:   r, attempt: attempt, cause: ctx.Err,
+			}
+			cs.watch(ctx, c.ctx)
+			return cs, nil
 		}
-		r.Report(err)
+		reportAttempt(r, attempt.Finish(err, ctx.Err()))
 		t := time.NewTimer(c.streamBackoff.Backoff(retries))
 		select {
 		case <-c.ctx.Done():
 			t.Stop()
+			call.Reject(ctx, ErrClientClosing)
 			return nil, ErrClientClosing
 		case <-ctx.Done():
 			t.Stop()
-			return nil, err
+			call.Reject(ctx, ctx.Err())
+			return nil, ctx.Err()
 		case <-t.C:
 			retries++
 		}
@@ -110,6 +121,7 @@ func (c *client) invoke(ctx context.Context, method string, args, reply interfac
 	// A panic or early EOF bypasses the normal stream report path.
 	defer func() {
 		if cs.reported.CompareAndSwap(false, true) {
+			cs.stopWatching()
 			cancelPick(cs.pickResult)
 		}
 	}()
@@ -141,4 +153,30 @@ func openPickedStream(
 	st, err := p.RemoteClient().NewStream(ctx, desc, method)
 	returned = true
 	return st, err
+}
+
+func reportAttempt(p balancer.PickResult, r call.Result) {
+	if reporter, ok := p.(call.Reporter); ok {
+		reporter.ReportAttempt(r)
+		return
+	}
+	p.Report(r.Err)
+}
+
+// Do not call stream.Context here: grpc-go treats that as a retry commitment.
+func (c *clientStream) watch(ctx, clientCtx context.Context) {
+	var ready sync.WaitGroup
+	ready.Add(1)
+	cancel := func() {
+		ready.Wait()
+		err := ctx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+		c.reportResult(err)
+	}
+	stopCall := context.AfterFunc(ctx, cancel)
+	stopClient := context.AfterFunc(clientCtx, cancel)
+	c.stopWatching = func() { stopCall(); stopClient() }
+	ready.Done()
 }

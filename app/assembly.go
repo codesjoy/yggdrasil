@@ -21,6 +21,8 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/codesjoy/yggdrasil/v3/rpc/call"
+
 	"github.com/codesjoy/yggdrasil/v3/capabilities"
 
 	internalassembly "github.com/codesjoy/yggdrasil/v3/app/internal/assembly"
@@ -297,6 +299,27 @@ func (a *App) assemblyDiagnostics() assemblyDiagnostics {
 func (a *App) installDiagnosticsRoutes() {
 	if a.opts == nil || a.opts.governor == nil {
 		return
+	}
+	if a.opts.resolvedSettings.Admin.Governor.ExposeGovernance {
+		providers := map[string]call.StatusProvider{}
+		for _, m := range a.plannedModules() {
+			if p, ok := m.(call.StatusProvider); ok {
+				providers[m.Name()] = p
+			}
+		}
+		a.opts.governor.Handle(
+			http.MethodGet,
+			"/governance/v1/status",
+			func(w http.ResponseWriter, r *http.Request) {
+				status := map[string]any{}
+				for name, p := range providers {
+					status[name] = p.GovernanceStatus()
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				writeDiagnosticsJSON(w, r, status)
+			},
+		)
 	}
 	a.opts.governor.HandleFunc("/module-hub", func(w http.ResponseWriter, r *http.Request) {
 		writeDiagnosticsJSON(w, r, a.hub.Diagnostics())

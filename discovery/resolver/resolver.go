@@ -24,6 +24,9 @@ import (
 	"github.com/codesjoy/yggdrasil/v3/internal/configtree"
 )
 
+// AttributeAuthority is the optional logical authority for a resolved endpoint.
+const AttributeAuthority = "yggdrasil.authority"
+
 // BaseEndpoint is the base endpoint.
 type BaseEndpoint struct {
 	Address    string         `mapstructure:"address"`

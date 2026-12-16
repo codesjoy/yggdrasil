@@ -18,6 +18,10 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
+
+	"github.com/codesjoy/yggdrasil/v3/assembly"
+	"github.com/codesjoy/yggdrasil/v3/rpc/call"
 
 	"github.com/go-chi/chi/v5"
 	otellog "go.opentelemetry.io/otel/log"
@@ -44,6 +48,7 @@ import (
 
 // Snapshot is the immutable App-scoped runtime assembly result.
 type Snapshot struct {
+	governance             []call.Contributor
 	logging                *loggingResources
 	LoggerProvider         otellog.LoggerProvider
 	LoggerProviderBuilders map[string]xotel.LoggerProviderBuilder
@@ -110,6 +115,7 @@ func (s *Snapshot) Copy() *Snapshot {
 	identity := s.Identity
 	identity.Metadata = identity.metadataCopy()
 	return &Snapshot{
+		governance:                      s.governance,
 		logging:                         s.logging,
 		LoggerProvider:                  s.LoggerProvider,
 		LoggerProviderBuilders:          cloneMap(s.LoggerProviderBuilders),
@@ -441,4 +447,56 @@ func (s *Snapshot) BuildMeterProvider(instanceName string) (metric.MeterProvider
 		return nil, false
 	}
 	return builder(instanceName), true
+}
+
+func (s *Snapshot) validateClients() error {
+	if s == nil || len(s.governance) == 0 {
+		return nil
+	}
+	for _, service := range slices.Sorted(maps.Keys(s.Resolved.Clients.Services)) {
+		if err := s.ValidateClient(service); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateClient applies the selected modules' ownership rules to an effective binding.
+func (s *Snapshot) ValidateClient(service string) error {
+	if len(s.governance) == 0 {
+		return nil
+	}
+	cfg := s.ClientSettings(service)
+	name := cfg.Balancer
+	if name == "" {
+		name = balancer.DefaultBalancerName
+	}
+	typ, _ := s.resolveBalancerType(name)
+	b := call.Binding{
+		Service:  service,
+		Resolver: s.Resolved.Discovery.Resolvers[cfg.Resolver].Type,
+		Balancer: typ,
+		Unary:    cfg.Interceptors.Unary,
+	}
+	owners := map[string]string{}
+	for _, provider := range s.governance {
+		checks, err := provider.GovernanceChecks(b)
+		for _, check := range checks {
+			if prev := owners[check]; prev != "" {
+				err = fmt.Errorf("duplicate %s: %s and %T", check, prev, provider)
+				break
+			}
+			owners[check] = fmt.Sprintf("%T", provider)
+		}
+		if err != nil {
+			return assembly.NewError(
+				assembly.ErrInstallValidationFailed,
+				"governance",
+				fmt.Sprintf("clients.services.%s: %v", service, err),
+				err,
+				map[string]string{"service": service},
+			)
+		}
+	}
+	return nil
 }

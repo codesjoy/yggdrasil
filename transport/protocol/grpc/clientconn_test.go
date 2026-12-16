@@ -30,6 +30,7 @@ import (
 	gkeepalive "google.golang.org/grpc/keepalive"
 	gmetadata "google.golang.org/grpc/metadata"
 
+	"github.com/codesjoy/yggdrasil/v3/discovery/resolver"
 	"github.com/codesjoy/yggdrasil/v3/observability/stats"
 	"github.com/codesjoy/yggdrasil/v3/rpc/metadata"
 	"github.com/codesjoy/yggdrasil/v3/rpc/stream"
@@ -819,3 +820,15 @@ func TestClientConn_CreateViaProvider(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 var _ = fmt.Sprintf
+
+func TestApplyEndpointAuthority(t *testing.T) {
+	endpoint := resolver.BaseEndpoint{
+		Address:    "127.0.0.1:8080",
+		Attributes: map[string]any{resolver.AttributeAuthority: "service.example"},
+	}
+	cfg := &ClientConfig{}
+	require.NoError(t, applyEndpointAuthority(cfg, endpoint))
+	require.Equal(t, "service.example", cfg.Transport.Authority)
+	cfg.Transport.Authority = "other.example"
+	require.ErrorContains(t, applyEndpointAuthority(cfg, endpoint), "conflicts")
+}

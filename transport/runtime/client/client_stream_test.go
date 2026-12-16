@@ -20,6 +20,9 @@ import (
 	"io"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/codesjoy/yggdrasil/v3/rpc/call"
 
 	"github.com/codesjoy/yggdrasil/v3/transport/runtime/client/balancer"
 
@@ -199,4 +202,50 @@ func TestNewStreamErrorReturnsNilInterface(t *testing.T) {
 	st, err := cli.NewStream(t.Context(), &stream.Desc{}, "method")
 	require.ErrorIs(t, err, ErrClientClosing)
 	require.True(t, st == nil)
+}
+
+type observedPick struct {
+	*mockPickResult
+	results chan call.Result
+}
+
+func (p *observedPick) ReportAttempt(r call.Result) { p.results <- r }
+func TestStreamCancellationWithoutReads(t *testing.T) {
+	for _, byClient := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		clientCtx, closeClient := context.WithCancel(t.Context())
+		pick := &observedPick{
+			newMockPickResult(newMockRemoteClient("a", remote.Ready)),
+			make(chan call.Result, 2),
+		}
+		picker := newMockPicker()
+		picker.AddResult(pick, nil)
+		cli := &client{ctx: clientCtx, resolvedEvent: xsync.NewEvent()}
+		cli.resolvedEvent.Fire()
+		cli.pickerSnap.Store(&pickerSnap{picker: picker, blockingCh: make(chan struct{})})
+		st, err := cli.NewStream(
+			ctx,
+			&stream.Desc{ServerStreams: true, ClientStreams: true},
+			"method",
+		)
+		require.NoError(t, err)
+		require.NoError(t, st.CloseSend())
+		require.Empty(t, pick.results)
+		if byClient {
+			closeClient()
+		} else {
+			cancel()
+		}
+		select {
+		case r := <-pick.results:
+			require.Equal(t, call.Canceled, r.Source)
+			require.Equal(t, uint64(1), r.Attempt)
+		case <-time.After(time.Second):
+			t.Fatal("pick was not released")
+		}
+		cancel()
+		closeClient()
+		st.(*clientStream).reportResult(nil)
+		require.Empty(t, pick.results)
+	}
 }

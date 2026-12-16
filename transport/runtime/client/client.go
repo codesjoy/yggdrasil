@@ -30,6 +30,7 @@ import (
 	"github.com/codesjoy/yggdrasil/v3/discovery/resolver"
 	"github.com/codesjoy/yggdrasil/v3/internal/backoff"
 	"github.com/codesjoy/yggdrasil/v3/observability/stats"
+	"github.com/codesjoy/yggdrasil/v3/rpc/call"
 	"github.com/codesjoy/yggdrasil/v3/rpc/interceptor"
 	"github.com/codesjoy/yggdrasil/v3/rpc/metadata"
 	"github.com/codesjoy/yggdrasil/v3/rpc/stream"
@@ -67,8 +68,11 @@ type Runtime interface {
 type clientStream struct {
 	desc *stream.Desc
 	stream.ClientStream
-	pickResult balancer.PickResult
-	reported   atomic.Bool
+	pickResult   balancer.PickResult
+	reported     atomic.Bool
+	attempt      *call.Attempt
+	cause        func() error
+	stopWatching func()
 }
 
 func (c *clientStream) reportResult(err error) {
@@ -76,8 +80,21 @@ func (c *clientStream) reportResult(err error) {
 		return
 	}
 	if c.reported.CompareAndSwap(false, true) {
-		c.pickResult.Report(err)
+		if c.attempt == nil {
+			c.pickResult.Report(err)
+			return
+		}
+		c.stopWatching()
+		reportAttempt(c.pickResult, c.attempt.Finish(err, c.cause()))
 	}
+}
+
+func (c *clientStream) CloseSend() error {
+	err := c.ClientStream.CloseSend()
+	if err != nil && !errors.Is(err, io.EOF) {
+		c.reportResult(err)
+	}
+	return err
 }
 
 func (c *clientStream) SendMsg(m interface{}) error {
@@ -106,7 +123,7 @@ func (c *clientStream) RecvMsg(m interface{}) error {
 		c.reportResult(nil)
 		return err
 	}
-	if err != nil && err != io.EOF {
+	if err != nil {
 		c.reportResult(err)
 	}
 	return err
@@ -145,6 +162,11 @@ func New(ctx context.Context, appName string, runtimeSnapshot Runtime) (_ Client
 		return nil, errors.New("client runtime is required")
 	}
 	cfg := runtimeSnapshot.ClientSettings(appName)
+	if v, ok := runtimeSnapshot.(interface{ ValidateClient(string) error }); ok {
+		if err := v.ValidateClient(appName); err != nil {
+			return nil, err
+		}
+	}
 	statsHandler := runtimeSnapshot.ClientStatsHandler()
 	cli := &client{
 		appName:       appName,

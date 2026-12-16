@@ -90,6 +90,7 @@ type Config struct {
 	WriteTimeout      time.Duration `mapstructure:"write_timeout"       default:"30s"`
 	IdleTimeout       time.Duration `mapstructure:"idle_timeout"        default:"1m"`
 
+	ExposeGovernance bool       `mapstructure:"expose_governance"`
 	ExposePprof      bool       `mapstructure:"expose_pprof"`
 	ExposeEnv        bool       `mapstructure:"expose_env"`
 	AllowConfigPatch bool       `mapstructure:"allow_config_patch"`
@@ -145,6 +146,9 @@ func (c *Config) SetDefault() error {
 	c.RedactPaths = normalizeRedactPaths(c.RedactPaths)
 	if err := c.Auth.Validate(); err != nil {
 		return err
+	}
+	if c.ExposeGovernance && !c.Auth.Enabled() {
+		return fmt.Errorf("%w: expose_governance requires governor auth", ErrInsecureExposure)
 	}
 	if c.IsEnabled() && !isLoopbackBind(c.Bind) && !c.Auth.Enabled() {
 		return fmt.Errorf("%w: bind=%s", ErrInsecureExposure, c.Bind)

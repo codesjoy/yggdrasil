@@ -680,6 +680,9 @@ func (a *App) initHub(ctx context.Context) error {
 	if err := a.hub.Init(ctx, a.opts.configManager.Snapshot()); err != nil {
 		return err
 	}
+	if err := a.currentRuntimeSnapshot().validateClients(); err != nil {
+		return errors.Join(err, a.hub.Stop(ctx))
+	}
 	a.opts.lifecycleOptions = append(
 		a.opts.lifecycleOptions,
 		internallifecycle.WithBeforeStartHooks(func(ctx context.Context) error {
