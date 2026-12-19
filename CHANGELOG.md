@@ -1,43 +1,50 @@
-## Unreleased
+<a name="v3.2.0"></a>
+## [v3.2.0](https://github.com/codesjoy/yggdrasil/compare/v3.1.0...v3.2.0) (2026-12-19)
 
 ### Features
-- **app:** synchronize startup and stop, add transactional business installation
-- **config:** add `WatchWithError` and single-worker hot reload application
-- **governor:** add configurable redaction paths and safe loopback default
-- **transport:** add bidirectional grpc-go wire interoperability across unary and streaming RPCs
-- **transport:** add standard gRPC health and optional reflection services
-- **transport:** separate bind and advertised addresses
-- **module:** add staged reload finalization and full reverse rollback
-- **transport:** add explicit trusted proxy CIDRs for REST peer metadata
-- **assembly:** expose module reason changes in plan diffs
+- add per-subchannel security and stream governance
+- add outbound call governance lifecycle
+
+<a name="v3.1.0"></a>
+## [v3.1.0](https://github.com/codesjoy/yggdrasil/compare/v3.0.0-rc.6...v3.1.0) (2026-12-15)
+
+### Features
+- add native otlp logging outputs
 
 ### Fixes
-- **config:** close file watchers and surface fsnotify add failures
-- **discovery:** make multi-registry fail-fast and best-effort semantics explicit
-- **rpc:** use strict interceptor, middleware, and logging-provider builders
-- **transport:** harden HTTP error handling, stream response reuse, and REST responses
-- **app:** isolate reload candidates, stable plans, lifecycle logging, and business installation
-- **config:** prevent retired watcher updates and deep-clone typed snapshot values
-- **lifecycle:** fix idle wait, module started state, and diagnostic re-entrancy
-- **security:** harden governor IPv6 binds, forwarding-header trust, and key redaction
+- preserve picker lifecycle and extension bindings
 
-### Behavior Changes
-- gRPC health is enabled by default. Reflection remains disabled unless
-  `reflection_enabled` is set, and both services require the `proto` codec.
-- Governor binds to `127.0.0.1` by default. Non-loopback or wildcard binds now
-  require token or basic authentication.
-- Capabilities without an explicit `Type` now fail `Hub.Seal`.
-- `Stop` and `Wait` propagate shutdown failures, and `Start` waits for listeners
-  and registry registration to complete.
-- HTTP clients no longer expose undecodable non-200 response bodies.
-- `WithModules` remains a candidate-only option. Modules without an `AutoSpec`
-  may be pulled into the plan by an explicit capability provider or
-  config-source kind reference, or enabled with
-  `WithPlanOverrides(assembly.EnableModule(name))`.
-- REST forwarded peer headers are ignored unless the socket peer matches
-  `trusted_proxy_cidrs`.
-- Restart-required reload results stay sticky until process restart and do not
-  advance the stable diff baseline.
+### Perf
+- optimize request config and assembly hot paths
+
+<a name="v3.0.0-rc.6"></a>
+## [v3.0.0-rc.6](https://github.com/codesjoy/yggdrasil/compare/v3.0.0-rc.5...v3.0.0-rc.6) (2026-11-11)
+
+### Features
+- harden runtime planning and lifecycle contracts
+- **assembly:** pull modules from explicit references
+- **config:** harden reload and registry reconciliation
+- **lifecycle:** make startup and shutdown transactional
+- **security:** secure admin visibility and advertise bindings
+- **transport:** add grpc-go interoperability and health services
+- **transport:** align runtime snapshots and extension contracts
+
+### Fixes
+- **transport:** preserve grpc tls peer auth info
+
+### Perf
+- reduce transport and config hot-path overhead
+
+### Refactor
+- trim residual framework and test duplication
+- consolidate framework and test duplication
+- simplify lifecycle and transport internals
+
+### BREAKING CHANGE
+
+WithModules now registers candidates only and forwarded REST
+  peer headers require trusted_proxy_cidrs; enable non-AutoSpec modules with
+  WithPlanOverrides(assembly.EnableModule(name)).
 
 <a name="v3.0.0-rc.5"></a>
 ## [v3.0.0-rc.5](https://github.com/codesjoy/yggdrasil/compare/v3.0.0-rc.4...v3.0.0-rc.5) (2026-09-28)
@@ -280,6 +287,9 @@ Use xerror for local error creation and classification.
 - refactor and optimize the status module
 
 
+[v3.2.0]: https://github.com/codesjoy/yggdrasil/compare/v3.1.0...v3.2.0
+[v3.1.0]: https://github.com/codesjoy/yggdrasil/compare/v3.0.0-rc.6...v3.1.0
+[v3.0.0-rc.6]: https://github.com/codesjoy/yggdrasil/compare/v3.0.0-rc.5...v3.0.0-rc.6
 [v3.0.0-rc.5]: https://github.com/codesjoy/yggdrasil/compare/v3.0.0-rc.4...v3.0.0-rc.5
 [v3.0.0-rc.4]: https://github.com/codesjoy/yggdrasil/compare/v3.0.0-rc.3...v3.0.0-rc.4
 [v3.0.0-rc.3]: https://github.com/codesjoy/yggdrasil/compare/v3.0.0-rc.2...v3.0.0-rc.3
