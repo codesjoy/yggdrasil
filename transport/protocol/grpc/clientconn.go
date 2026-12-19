@@ -30,6 +30,7 @@ import (
 
 	ggrpc "google.golang.org/grpc"
 	gresolver "google.golang.org/grpc/connectivity"
+	gcredentials "google.golang.org/grpc/credentials"
 	gkeepalive "google.golang.org/grpc/keepalive"
 	gmetadata "google.golang.org/grpc/metadata"
 
@@ -64,52 +65,88 @@ func ClientProviderWithSettings(
 	profiles map[string]security.Profile,
 ) remote.TransportClientProvider {
 	ConfigureBuiltinCodecs()
-	return remote.NewTransportClientProvider(
-		Protocol,
-		func(
-			ctx context.Context,
-			serviceName string,
-			endpoint resolver.Endpoint,
-			statsHandler stats.Handler,
-			onStateChange remote.OnStateChange,
-		) (remote.Client, error) {
-			resolved := settings
-			cfg := &resolved.Client
-			if serviceCfg, ok := resolved.ClientServices[serviceName]; ok {
-				cfg = &serviceCfg
-			}
-			if err := applyEndpointAuthority(cfg, endpoint); err != nil {
-				return nil, err
-			}
-			cfg.setDefault(serviceName)
+	return grpcClientProvider{settings: settings, profiles: profiles}
+}
 
-			dialOpts, err := buildClientDialOptionsWithProfiles(
-				cfg,
-				serviceName,
-				statsHandler,
-				profiles,
-			)
-			if err != nil {
-				return nil, err
-			}
-			conn, err := ggrpc.NewClient(grpcTargetForEndpoint(endpoint.GetAddress()), dialOpts...)
-			if err != nil {
-				return nil, err
-			}
+type grpcClientProvider struct {
+	settings Settings
+	profiles map[string]security.Profile
+}
 
-			cc := &clientConn{
-				cfg:                cfg,
-				defaultCallOptions: defaultGRPCCallOptions(cfg),
-				conn:               conn,
-				endpoint:           endpoint,
-				onStateChange:      onStateChange,
-			}
-			cc.state.Store(int32(remoteStateFromConnectivity(conn.GetState())))
-			cc.ctx, cc.cancel = context.WithCancel(ctx)
-			go cc.watchConnectivity()
-			return cc, nil
-		},
+func (grpcClientProvider) Protocol() string { return Protocol }
+
+func (p grpcClientProvider) NewClient(
+	ctx context.Context,
+	serviceName string,
+	endpoint resolver.Endpoint,
+	statsHandler stats.Handler,
+	onStateChange remote.OnStateChange,
+) (remote.Client, error) {
+	return p.newClient(
+		ctx,
+		serviceName,
+		endpoint,
+		statsHandler,
+		onStateChange,
+		remote.ClientOptions{},
 	)
+}
+
+func (p grpcClientProvider) NewClientWithOptions(
+	ctx context.Context,
+	serviceName string,
+	endpoint resolver.Endpoint,
+	statsHandler stats.Handler,
+	onStateChange remote.OnStateChange,
+	options remote.ClientOptions,
+) (remote.Client, error) {
+	return p.newClient(ctx, serviceName, endpoint, statsHandler, onStateChange, options)
+}
+
+func (p grpcClientProvider) newClient(
+	ctx context.Context,
+	serviceName string,
+	endpoint resolver.Endpoint,
+	statsHandler stats.Handler,
+	onStateChange remote.OnStateChange,
+	options remote.ClientOptions,
+) (remote.Client, error) {
+	resolved := p.settings
+	cfg := &resolved.Client
+	if serviceCfg, ok := resolved.ClientServices[serviceName]; ok {
+		cfg = &serviceCfg
+	}
+	if err := applyEndpointAuthority(cfg, endpoint); err != nil {
+		return nil, err
+	}
+	cfg.setDefault(serviceName)
+
+	dialOpts, err := buildClientDialOptionsWithOptions(
+		cfg,
+		serviceName,
+		statsHandler,
+		p.profiles,
+		options,
+	)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := ggrpc.NewClient(grpcTargetForEndpoint(endpoint.GetAddress()), dialOpts...)
+	if err != nil {
+		return nil, err
+	}
+
+	cc := &clientConn{
+		cfg:                cfg,
+		defaultCallOptions: defaultGRPCCallOptions(cfg),
+		conn:               conn,
+		endpoint:           endpoint,
+		onStateChange:      onStateChange,
+	}
+	cc.state.Store(int32(remoteStateFromConnectivity(conn.GetState())))
+	cc.ctx, cc.cancel = context.WithCancel(ctx)
+	go cc.watchConnectivity()
+	return cc, nil
 }
 
 // ClientConfig defines the configuration for a client.
@@ -175,13 +212,41 @@ func buildClientDialOptionsWithProfiles(
 	statsHandler stats.Handler,
 	profiles map[string]security.Profile,
 ) ([]ggrpc.DialOption, error) {
-	creds, err := buildTransportCredentialsWithProfiles(
-		profiles,
-		cfg.Transport.SecurityProfile,
+	return buildClientDialOptionsWithOptions(
+		cfg,
 		serviceName,
-		true,
-		cfg.Transport.Authority,
+		statsHandler,
+		profiles,
+		remote.ClientOptions{},
 	)
+}
+
+func buildClientDialOptionsWithOptions(
+	cfg *ClientConfig,
+	serviceName string,
+	statsHandler stats.Handler,
+	profiles map[string]security.Profile,
+	options remote.ClientOptions,
+) ([]ggrpc.DialOption, error) {
+	var (
+		creds gcredentials.TransportCredentials
+		err   error
+	)
+	if options.Security != nil {
+		cloned := options.Security.Clone()
+		if cloned == nil {
+			return nil, errors.New("per-subchannel security authenticator cloned to nil")
+		}
+		creds = transportCredentialsBridge{base: cloned}
+	} else {
+		creds, err = buildTransportCredentialsWithProfiles(
+			profiles,
+			cfg.Transport.SecurityProfile,
+			serviceName,
+			true,
+			cfg.Transport.Authority,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}

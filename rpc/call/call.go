@@ -55,6 +55,7 @@ type Reporter interface{ ReportAttempt(Result) }
 type Binding struct {
 	Service, Resolver, Balancer string
 	Unary                       []string
+	Stream                      []string
 }
 
 // Contributor declares ownership of outbound logical RPC checks. Multiple modules

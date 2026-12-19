@@ -21,10 +21,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/codesjoy/yggdrasil/v3/admin/governor"
+	yassembly "github.com/codesjoy/yggdrasil/v3/assembly"
 	"github.com/codesjoy/yggdrasil/v3/discovery/registry"
 	"github.com/codesjoy/yggdrasil/v3/discovery/resolver"
 	"github.com/codesjoy/yggdrasil/v3/internal/settings"
 	"github.com/codesjoy/yggdrasil/v3/observability/stats"
+	"github.com/codesjoy/yggdrasil/v3/rpc/call"
 	"github.com/codesjoy/yggdrasil/v3/transport/gateway/rest"
 	"github.com/codesjoy/yggdrasil/v3/transport/runtime/client"
 	"github.com/codesjoy/yggdrasil/v3/transport/runtime/client/balancer"
@@ -207,6 +209,41 @@ func TestSnapshot_ClientSettings(t *testing.T) {
 		result := s.ClientSettings("missing")
 		assert.Equal(t, client.ServiceSettings{}, result)
 	})
+}
+
+type streamGovernanceCheck struct {
+	check   string
+	binding call.Binding
+}
+
+func (c *streamGovernanceCheck) GovernanceChecks(binding call.Binding) ([]string, error) {
+	c.binding = binding
+	return []string{c.check}, nil
+}
+
+func TestSnapshot_ValidateClientIncludesStreamInterceptors(t *testing.T) {
+	snapshot := &Snapshot{Resolved: settings.Resolved{}}
+	snapshot.Resolved.Clients.Services = map[string]client.ServiceSettings{
+		"svc": {
+			Interceptors: client.InterceptorSettings{
+				Unary:  []string{"unary-owner"},
+				Stream: []string{"stream-owner"},
+			},
+		},
+	}
+	check := &streamGovernanceCheck{check: "stream quota"}
+	snapshot.governance = []call.Contributor{check}
+	require.NoError(t, snapshot.ValidateClient("svc"))
+	assert.Equal(t, []string{"unary-owner"}, check.binding.Unary)
+	assert.Equal(t, []string{"stream-owner"}, check.binding.Stream)
+
+	snapshot.governance = append(
+		snapshot.governance,
+		&streamGovernanceCheck{check: "stream quota"},
+	)
+	err := snapshot.ValidateClient("svc")
+	requireAssemblyErrorCode(t, err, yassembly.ErrInstallValidationFailed)
+	require.ErrorContains(t, err, "duplicate stream quota")
 }
 
 // --- Snapshot.ServerSettings ---

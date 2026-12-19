@@ -19,10 +19,14 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/codesjoy/yggdrasil/v3/discovery/resolver"
 	"github.com/codesjoy/yggdrasil/v3/observability/stats"
 	"github.com/codesjoy/yggdrasil/v3/rpc/stream"
 	remote "github.com/codesjoy/yggdrasil/v3/transport"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security/insecure"
 )
 
 // testClientBuilder is a mock client builder for testing
@@ -58,7 +62,7 @@ func TestRemoteClientManager_GetOrCreate_NewClient(t *testing.T) {
 	endpoint := newMockEndpoint("endpoint1", "localhost:8080", "test")
 	stateListener := func(state remote.ClientState) {}
 
-	client, err := manager.GetOrCreate(endpoint, stateListener)
+	client, err := manager.GetOrCreate(endpoint, stateListener, "", nil)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -75,13 +79,13 @@ func TestRemoteClientManager_GetOrCreate_ExistingClient(t *testing.T) {
 	stateListener := func(state remote.ClientState) {}
 
 	// Create first client
-	client1, err := manager.GetOrCreate(endpoint, stateListener)
+	client1, err := manager.GetOrCreate(endpoint, stateListener, "", nil)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
 
 	// Get same client again
-	client2, err := manager.GetOrCreate(endpoint, stateListener)
+	client2, err := manager.GetOrCreate(endpoint, stateListener, "", nil)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -90,6 +94,44 @@ func TestRemoteClientManager_GetOrCreate_ExistingClient(t *testing.T) {
 	if client1 != client2 {
 		t.Fatal("expected same client instance")
 	}
+}
+
+func TestRemoteClientManager_CacheKeySeparatesClients(t *testing.T) {
+	manager := newRemoteClientManager(
+		t.Context(),
+		"test-app",
+		newMockStatsHandler(),
+		newTestRuntime(),
+	)
+	endpoint := newMockEndpoint("endpoint1", "localhost:8080", "test")
+
+	first, err := manager.GetOrCreate(endpoint, nil, "policy-a", nil)
+	require.NoError(t, err)
+	second, err := manager.GetOrCreate(endpoint, nil, "policy-b", nil)
+	require.NoError(t, err)
+	require.NotSame(t, first, second)
+	require.Len(t, manager.remoteClients, 2)
+}
+
+func TestRemoteClientManagerRejectsSecurityWithoutOptionalProvider(t *testing.T) {
+	manager := newRemoteClientManager(
+		t.Context(),
+		"test-app",
+		newMockStatsHandler(),
+		newTestRuntime(),
+	)
+	profile, err := insecure.BuiltinProvider().Compile("insecure", nil)
+	require.NoError(t, err)
+	material, err := profile.Build(security.BuildSpec{Side: security.SideClient})
+	require.NoError(t, err)
+
+	_, err = manager.GetOrCreate(
+		newMockEndpoint("endpoint1", "localhost:8080", "test"),
+		nil,
+		"",
+		material.ConnAuth,
+	)
+	require.ErrorContains(t, err, "does not support per-subchannel security")
 }
 
 func TestRemoteClientManager_GetOrCreate_AfterClose(t *testing.T) {
@@ -102,7 +144,7 @@ func TestRemoteClientManager_GetOrCreate_AfterClose(t *testing.T) {
 	endpoint := newMockEndpoint("endpoint1", "localhost:8080", "test")
 	stateListener := func(state remote.ClientState) {}
 
-	_, err := manager.GetOrCreate(endpoint, stateListener)
+	_, err := manager.GetOrCreate(endpoint, stateListener, "", nil)
 	if err == nil {
 		t.Fatal("expected error after close")
 	}
@@ -116,7 +158,7 @@ func TestRemoteClientManager_GetOrCreate_NoBuilder(t *testing.T) {
 	endpoint := newMockEndpoint("endpoint1", "localhost:8080", "unknown_protocol")
 	stateListener := func(state remote.ClientState) {}
 
-	_, err := manager.GetOrCreate(endpoint, stateListener)
+	_, err := manager.GetOrCreate(endpoint, stateListener, "", nil)
 	if err == nil {
 		t.Fatal("expected error for unknown protocol")
 	}
@@ -130,7 +172,7 @@ func TestRemoteClientManager_Remove(t *testing.T) {
 	stateListener := func(state remote.ClientState) {}
 
 	// Create client
-	client, err := manager.GetOrCreate(endpoint, stateListener)
+	client, err := manager.GetOrCreate(endpoint, stateListener, "", nil)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -175,8 +217,8 @@ func TestRemoteClientManager_Close(t *testing.T) {
 	stateListener := func(state remote.ClientState) {}
 
 	// Create multiple clients
-	client1, _ := manager.GetOrCreate(endpoint1, stateListener)
-	client2, _ := manager.GetOrCreate(endpoint2, stateListener)
+	client1, _ := manager.GetOrCreate(endpoint1, stateListener, "", nil)
+	client2, _ := manager.GetOrCreate(endpoint2, stateListener, "", nil)
 	underlying1 := client1.(*rcWrapper).Client.(*mockRemoteClient)
 	underlying2 := client2.(*rcWrapper).Client.(*mockRemoteClient)
 
@@ -230,7 +272,7 @@ func TestRemoteClientManager_Concurrent(t *testing.T) {
 			defer wg.Done()
 			endpoint := newMockEndpoint("endpoint1", "localhost:8080", "test")
 			stateListener := func(state remote.ClientState) {}
-			_, _ = manager.GetOrCreate(endpoint, stateListener)
+			_, _ = manager.GetOrCreate(endpoint, stateListener, "", nil)
 		}(i)
 	}
 
@@ -253,7 +295,7 @@ func TestRcWrapper_Close(t *testing.T) {
 	endpoint := newMockEndpoint("endpoint1", "localhost:8080", "test")
 	stateListener := func(state remote.ClientState) {}
 
-	client, err := manager.GetOrCreate(endpoint, stateListener)
+	client, err := manager.GetOrCreate(endpoint, stateListener, "", nil)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -285,7 +327,7 @@ func TestRcWrapper_Connect(t *testing.T) {
 	endpoint := newMockEndpoint("endpoint1", "localhost:8080", "test")
 	stateListener := func(state remote.ClientState) {}
 
-	client, err := manager.GetOrCreate(endpoint, stateListener)
+	client, err := manager.GetOrCreate(endpoint, stateListener, "", nil)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -302,7 +344,7 @@ func TestRcWrapper_NewStream(t *testing.T) {
 	endpoint := newMockEndpoint("endpoint1", "localhost:8080", "test")
 	stateListener := func(state remote.ClientState) {}
 
-	client, err := manager.GetOrCreate(endpoint, stateListener)
+	client, err := manager.GetOrCreate(endpoint, stateListener, "", nil)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}

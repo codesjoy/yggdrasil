@@ -47,6 +47,8 @@ func (bc *balancerClient) NewRemoteClient(
 	rc, err := bc.cli.remoteClientManager.GetOrCreate(
 		endpoint,
 		bc.createStateListener(ops.StateListener),
+		ops.CacheKey,
+		ops.Security,
 	)
 	if err != nil {
 		return nil, err

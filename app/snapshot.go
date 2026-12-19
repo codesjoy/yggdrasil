@@ -477,6 +477,7 @@ func (s *Snapshot) ValidateClient(service string) error {
 		Resolver: s.Resolved.Discovery.Resolvers[cfg.Resolver].Type,
 		Balancer: typ,
 		Unary:    cfg.Interceptors.Unary,
+		Stream:   cfg.Interceptors.Stream,
 	}
 	owners := map[string]string{}
 	for _, provider := range s.governance {

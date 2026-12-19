@@ -24,6 +24,7 @@ import (
 	"github.com/codesjoy/yggdrasil/v3/discovery/resolver"
 	"github.com/codesjoy/yggdrasil/v3/observability/stats"
 	remote "github.com/codesjoy/yggdrasil/v3/transport"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security"
 )
 
 // remoteClientManager manages all remote client  centrally.
@@ -60,8 +61,10 @@ func newRemoteClientManager(
 func (m *remoteClientManager) GetOrCreate(
 	endpoint resolver.Endpoint,
 	stateListener func(remote.ClientState),
+	cacheKey string,
+	securityMaterial security.ConnAuthenticator,
 ) (remote.Client, error) {
-	name := endpoint.Name()
+	name := remoteClientName(endpoint, cacheKey)
 
 	// Fast path: check if connection exists with read lock
 	m.mu.RLock()
@@ -96,7 +99,28 @@ func (m *remoteClientManager) GetOrCreate(
 		)
 	}
 
-	rc, err := provider.NewClient(m.ctx, m.appName, endpoint, m.statsHandler, stateListener)
+	options := remote.ClientOptions{Security: securityMaterial}
+	var (
+		rc  remote.Client
+		err error
+	)
+	if secured, ok := provider.(remote.TransportClientProviderWithOptions); ok {
+		rc, err = secured.NewClientWithOptions(
+			m.ctx,
+			m.appName,
+			endpoint,
+			m.statsHandler,
+			stateListener,
+			options,
+		)
+	} else if securityMaterial != nil {
+		return nil, fmt.Errorf(
+			"client transport provider %s does not support per-subchannel security",
+			provider.Protocol(),
+		)
+	} else {
+		rc, err = provider.NewClient(m.ctx, m.appName, endpoint, m.statsHandler, stateListener)
+	}
 	if err != nil {
 		slog.Error("failed to build client",
 			slog.String("protocol", endpoint.GetProtocol()),
@@ -107,13 +131,20 @@ func (m *remoteClientManager) GetOrCreate(
 	}
 
 	remoteClient := &rcWrapper{
-		name:                endpoint.Name(),
+		name:                name,
 		remoteClientManager: m,
 		Client:              rc,
 	}
 
 	m.remoteClients[name] = remoteClient
 	return remoteClient, nil
+}
+
+func remoteClientName(endpoint resolver.Endpoint, cacheKey string) string {
+	if cacheKey == "" {
+		return endpoint.Name()
+	}
+	return endpoint.Name() + "\x00" + cacheKey
 }
 
 // Remove removes and closes a connection by endpoint name.

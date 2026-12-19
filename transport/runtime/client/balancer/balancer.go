@@ -23,6 +23,7 @@ import (
 
 	"github.com/codesjoy/yggdrasil/v3/discovery/resolver"
 	remote "github.com/codesjoy/yggdrasil/v3/transport"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security"
 )
 
 // ErrNoAvailableInstance is returned when no available instance is found
@@ -79,6 +80,11 @@ type NewRemoteClientOptions struct {
 	// invoked until after Connect() is called on the SubConn created with
 	// these options.
 	StateListener func(remote.ClientState)
+	// CacheKey distinguishes subchannels that share an address but require
+	// different transport security material.
+	CacheKey string
+	// Security overrides the configured security profile for this subchannel.
+	Security security.ConnAuthenticator
 }
 
 // Client is the interface that wraps the UpdateState method

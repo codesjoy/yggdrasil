@@ -20,6 +20,7 @@ import (
 
 	"github.com/codesjoy/yggdrasil/v3/discovery/resolver"
 	"github.com/codesjoy/yggdrasil/v3/observability/stats"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security"
 )
 
 // ClientState is the state of the client.
@@ -44,6 +45,26 @@ type TransportClientProvider interface { //nolint:revive // stutter is acceptabl
 		resolver.Endpoint,
 		stats.Handler,
 		OnStateChange,
+	) (Client, error)
+}
+
+// ClientOptions contains optional per-subchannel transport settings.
+type ClientOptions struct {
+	// Security overrides the configured security profile for this subchannel.
+	Security security.ConnAuthenticator
+}
+
+// TransportClientProviderWithOptions is implemented by transports that support
+// per-subchannel security material in addition to their configured profile.
+type TransportClientProviderWithOptions interface { //nolint:revive // stutter is acceptable for clarity
+	TransportClientProvider
+	NewClientWithOptions(
+		context.Context,
+		string,
+		resolver.Endpoint,
+		stats.Handler,
+		OnStateChange,
+		ClientOptions,
 	) (Client, error)
 }
 

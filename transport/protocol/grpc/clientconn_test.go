@@ -240,6 +240,24 @@ func TestBuildClientDialOptions_Basic(t *testing.T) {
 	require.NotEmpty(t, opts)
 }
 
+func TestGRPCClientProviderSupportsInjectedSecurity(t *testing.T) {
+	provider := ClientProviderWithSettings(Settings{}, nil)
+	_, ok := provider.(remote.TransportClientProviderWithOptions)
+	require.True(t, ok)
+
+	cfg := &ClientConfig{}
+	cfg.setDefault("test-service")
+	options, err := buildClientDialOptionsWithOptions(
+		cfg,
+		"test-service",
+		nil,
+		nil,
+		remote.ClientOptions{Security: &mockTransportCredentials{}},
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, options)
+}
+
 func TestBuildClientDialOptions_WithAuthority(t *testing.T) {
 	cfg := &ClientConfig{
 		Transport: ClientTransportOptions{
