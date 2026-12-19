@@ -1,5 +1,8 @@
 version: "2"
 
+run:
+  timeout: 5m
+
 linters:
   default: none
   enable:
@@ -21,27 +24,46 @@ linters:
     # 并发
     - bodyclose
     - noctx
+
   settings:
+    govet:
+      # 显式禁用 shadow 检查，避免业务代码中产生大量误报和心智负担
+      disable:
+        - shadow
+
     gosec:
       excludes:
-        - G115
+        - G115 # 排除整数溢出转换，这在底层或位运算中经常是有意为之的
+
     revive:
       rules:
-        # Enforce GoDoc comments for exported identifiers.
-        - name: exported
+        - name: exported # 强制导出标识符必须有注释
         - name: unused-parameter
-          disabled: true
+          disabled: true # 允许存在未使用的参数（常用于接口实现）
+        - name: context-as-argument # 确保 context.Context 作为函数的第一个参数
+        - name: error-return        # 确保 error 作为函数的最后一个返回值
+        - name: error-strings       # 确保错误字符串不应首字母大写或标点结尾
+        - name: var-naming          # 强制变量命名规范（如 ID 而非 Id）
+
   exclusions:
+    # 针对 linters 检查的排除路径
+    paths:
+      - ^third_party/
+      - (^|/)(vendor|testdata|mocks|gen)/
     rules:
+      # 测试文件豁免规则
       - path: _test\.go
         linters:
           - errcheck
           - noctx
-      # Don't require GoDoc comments in *_test.go.
       - path: _test\.go
         linters:
           - revive
         text: "exported (.+) should have comment"
+      - path: _test\.go
+        linters:
+          - revive
+        text: "unused-parameter:"
       - path: _test\.go
         linters:
           - gosec
@@ -50,10 +72,8 @@ linters:
         linters:
           - gosec
         text: "G104:"
-      - path: _test\.go
-        linters:
-          - revive
-        text: "unused-parameter:"
+
+      # 示例代码豁免
       - path: examples/
         linters:
           - revive
@@ -67,19 +87,22 @@ linters:
 formatters:
   enable:
     - gofmt
-    - gofumpt
+    - gofumpt # 处理基础格式与 import
     - goimports
-    - golines
-  # golangci-lint is the single formatting authority: `task fmt` and
-  # `task go:lint` both run through it, so they can never disagree. The
-  # settings below restate the tool defaults explicitly so a future default
-  # change cannot silently reformat the tree.
+    - golines # 处理超长行智能折行
+
   settings:
+    gofumpt:
+      extra-rules: true # 开启额外的严格规则
     golines:
       max-len: 100
       tab-len: 4
       reformat-tags: true
       chain-split-dots: true
+
   exclusions:
-    # Generated protobuf output is left untouched.
     generated: lax
+    # 针对格式化器的排除路径
+    paths:
+      - ^third_party/
+      - (^|/)(vendor|testdata|mocks|gen)/

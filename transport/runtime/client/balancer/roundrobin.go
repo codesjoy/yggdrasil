@@ -60,7 +60,7 @@ type remoteClientState struct {
 	lastErr error
 }
 
-func newRoundRobin(_ string, _ string, cli Client) (Balancer, error) {
+func newRoundRobin(_, _ string, cli Client) (Balancer, error) {
 	return &rrBalancer{
 		cli:           cli,
 		remotesClient: make(map[string]*remoteClientState),

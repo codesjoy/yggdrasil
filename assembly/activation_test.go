@@ -613,7 +613,7 @@ func findActivationDecision(t *testing.T, spec *Spec, moduleName string) Decisio
 	return Decision{}
 }
 
-func moduleHasReason(spec *Spec, name string, prefix string) bool {
+func moduleHasReason(spec *Spec, name, prefix string) bool {
 	for _, item := range spec.Modules {
 		if item.Name != name {
 			continue

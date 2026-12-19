@@ -245,7 +245,7 @@ func ValidateGovernorHTTPBinding(
 }
 
 // CheckServiceConflict reports whether the RPC service key is already installed.
-func CheckServiceConflict(installed map[string]struct{}, key string, displayName string) error {
+func CheckServiceConflict(installed map[string]struct{}, key, displayName string) error {
 	if _, exists := installed[key]; exists {
 		return ConflictError(
 			fmt.Sprintf("rpc service %q already installed", displayName),

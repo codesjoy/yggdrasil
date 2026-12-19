@@ -121,7 +121,7 @@ func mergeBackoffConfig(base backoff.Config, overlay backoffConfigOverlay) backo
 	return out
 }
 
-func mergePointer[T any](target *T, overlay *T) {
+func mergePointer[T any](target, overlay *T) {
 	if overlay != nil {
 		*target = *overlay
 	}

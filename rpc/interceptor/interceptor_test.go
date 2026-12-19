@@ -403,7 +403,7 @@ func TestChainUnaryClientInterceptors(t *testing.T) {
 			"/test/method",
 			"req",
 			nil,
-			func(_ context.Context, _ string, _ interface{}, reply interface{}) error {
+			func(_ context.Context, _ string, _, reply interface{}) error {
 				receivedReply = reply
 				return nil
 			},

@@ -353,6 +353,6 @@ func (c Catalog) Resolver(name string) config.Section[resolver.Spec] {
 }
 
 // DecodePayload decodes an arbitrary payload map into the provided target.
-func DecodePayload(target any, value any) error {
+func DecodePayload(target, value any) error {
 	return config.NewSnapshot(value).Decode(target)
 }

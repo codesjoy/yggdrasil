@@ -135,7 +135,7 @@ func loadBootstrapConfigSources(opts *options) error {
 	return nil
 }
 
-func loadConfigSourcesFromSpec(opts *options, value string, scope string) error {
+func loadConfigSourcesFromSpec(opts *options, value, scope string) error {
 	specs, err := configchain.ParseSourceSpecs(value)
 	if err != nil {
 		return err

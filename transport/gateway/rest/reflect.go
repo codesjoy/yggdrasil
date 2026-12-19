@@ -103,7 +103,7 @@ func fieldDescriptorByName(
 }
 
 // PopulateFieldFromPath sets a value in a nested Protobuf structure.
-func PopulateFieldFromPath(msg proto.Message, fieldPathString string, value string) error {
+func PopulateFieldFromPath(msg proto.Message, fieldPathString, value string) error {
 	return PopulateFieldFromPathContext(context.Background(), msg, fieldPathString, value)
 }
 

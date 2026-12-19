@@ -596,7 +596,7 @@ func writeCertFiles(t *testing.T, pair *testCertPair) (certPath, keyPath string)
 	keyPath = dir + "/key.pem"
 	require.NoError(t, os.WriteFile(certPath, pair.certPEM, 0o600))
 	require.NoError(t, os.WriteFile(keyPath, pair.keyPEM, 0o600))
-	return
+	return certPath, keyPath
 }
 
 // writeCAPEMFile writes a CA PEM to temp dir and returns its path.

@@ -103,7 +103,7 @@ type cronTask struct {
 	stopped  chan struct{}
 }
 
-func newCronTask(logger *slog.Logger, schedule string, jobLabel string) (*cronTask, error) {
+func newCronTask(logger *slog.Logger, schedule, jobLabel string) (*cronTask, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}

@@ -48,5 +48,5 @@ func WithContext(ctx context.Context, p *Peer) context.Context {
 // FromContext returns the peer information in ctx if it exists.
 func FromContext(ctx context.Context) (p *Peer, ok bool) {
 	p, ok = ctx.Value(peerKey{}).(*Peer)
-	return
+	return p, ok
 }

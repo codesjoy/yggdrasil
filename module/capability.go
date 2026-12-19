@@ -324,7 +324,7 @@ func buildCapabilityBindings(
 	return bindings
 }
 
-func typeMatches(expect reflect.Type, actual reflect.Type) bool {
+func typeMatches(expect, actual reflect.Type) bool {
 	if expect == nil {
 		return true
 	}

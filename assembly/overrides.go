@@ -70,7 +70,7 @@ func DisableModule(name string) Override {
 }
 
 // ForceDefault forces one capability default selection.
-func ForceDefault(path string, moduleName string) Override {
+func ForceDefault(path, moduleName string) Override {
 	return overrideFunc(func(target *overrideSet) {
 		if target == nil || path == "" || moduleName == "" {
 			return
@@ -80,7 +80,7 @@ func ForceDefault(path string, moduleName string) Override {
 }
 
 // ForceTemplate forces one chain template selection.
-func ForceTemplate(path string, template string, version string) Override {
+func ForceTemplate(path, template, version string) Override {
 	return overrideFunc(func(target *overrideSet) {
 		if target == nil || path == "" || template == "" || version == "" {
 			return

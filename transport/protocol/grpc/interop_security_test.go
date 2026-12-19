@@ -232,7 +232,11 @@ func dialInteropTLS(
 	)
 }
 
-func callYGGUnary(t *testing.T, client remote.Client, ctx context.Context) {
+func callYGGUnary(
+	t *testing.T,
+	ctx context.Context, //nolint:revive // 测试函数保留 t *testing.T 作为首参
+	client remote.Client,
+) {
 	t.Helper()
 	call, err := client.NewStream(
 		ctx,
@@ -282,7 +286,7 @@ func TestInteropTLSMatrix(t *testing.T) {
 			},
 		}, map[string]security.Profile{"interop": profile})
 
-		callYGGUnary(t, client, context.Background())
+		callYGGUnary(t, context.Background(), client)
 	})
 
 	t.Run("grpc-go client to yggdrasil mTLS server", func(t *testing.T) {
@@ -322,6 +326,6 @@ func TestInteropTLSMatrix(t *testing.T) {
 			},
 		}, map[string]security.Profile{"interop": profile})
 
-		callYGGUnary(t, client, context.Background())
+		callYGGUnary(t, context.Background(), client)
 	})
 }

@@ -191,14 +191,14 @@ func (cs *httpClientStream) RecvMsg(m interface{}) error {
 	if beginTime.IsZero() {
 		beginTime = time.Now()
 	}
-	return cs.decodeResponse(m, respMarshaler, body, ctx, beginTime, statsHandler, emitStats)
+	return cs.decodeResponse(ctx, m, respMarshaler, body, beginTime, statsHandler, emitStats)
 }
 
 func (cs *httpClientStream) decodeResponse(
+	ctx context.Context,
 	target any,
 	responseMarshaler marshaler.Marshaler,
 	body []byte,
-	ctx context.Context,
 	beginTime time.Time,
 	statsHandler stats.Handler,
 	emitStats bool,

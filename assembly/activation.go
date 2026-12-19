@@ -727,7 +727,7 @@ func (p *planner) enableActivatedModule(
 	})
 }
 
-func (p *planner) addModuleReason(name string, reason string) {
+func (p *planner) addModuleReason(name, reason string) {
 	reason = strings.TrimSpace(reason)
 	if name == "" || reason == "" {
 		return

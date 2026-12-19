@@ -63,5 +63,5 @@ type MarshalerBuilder func() (Marshaler, error) //nolint:revive // stutter is ac
 
 // Registry defines a registry for marshaler.
 type Registry interface {
-	GetMarshaler(r *http.Request) (inbound Marshaler, outbound Marshaler)
+	GetMarshaler(r *http.Request) (inbound, outbound Marshaler)
 }

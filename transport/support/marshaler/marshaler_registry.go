@@ -82,7 +82,7 @@ func NewRegistry() *MarshalerRegistry {
 }
 
 // GetMarshaler returns the marshaler for the request.
-func (mr *MarshalerRegistry) GetMarshaler(r *http.Request) (inbound Marshaler, outbound Marshaler) {
+func (mr *MarshalerRegistry) GetMarshaler(r *http.Request) (inbound, outbound Marshaler) {
 	outbound = mr.matchHeader(r.Header[acceptHeader])
 	inbound = mr.matchHeader(r.Header[contentTypeHeader])
 	if inbound == nil {

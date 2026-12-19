@@ -341,7 +341,7 @@ func TestLogging_UnaryClientInterceptor(t *testing.T) {
 	t.Run("successful call", func(t *testing.T) {
 		l := &logging{cfg: &Config{SlowThreshold: time.Second}}
 
-		invoker := func(_ context.Context, _ string, _ interface{}, _ interface{}) error {
+		invoker := func(_ context.Context, _ string, _, _ interface{}) error {
 			return nil
 		}
 
@@ -359,7 +359,7 @@ func TestLogging_UnaryClientInterceptor(t *testing.T) {
 	t.Run("error call", func(t *testing.T) {
 		l := &logging{cfg: &Config{SlowThreshold: time.Second}}
 
-		invoker := func(_ context.Context, _ string, _ interface{}, _ interface{}) error {
+		invoker := func(_ context.Context, _ string, _, _ interface{}) error {
 			return errors.New("invoker error")
 		}
 
@@ -378,7 +378,7 @@ func TestLogging_UnaryClientInterceptor(t *testing.T) {
 	t.Run("slow call detection", func(t *testing.T) {
 		l := &logging{cfg: &Config{SlowThreshold: 10 * time.Millisecond}}
 
-		invoker := func(_ context.Context, _ string, _ interface{}, _ interface{}) error {
+		invoker := func(_ context.Context, _ string, _, _ interface{}) error {
 			time.Sleep(50 * time.Millisecond)
 			return nil
 		}
@@ -397,7 +397,7 @@ func TestLogging_UnaryClientInterceptor(t *testing.T) {
 	t.Run("panic recovery", func(t *testing.T) {
 		l := &logging{cfg: &Config{SlowThreshold: time.Second}}
 
-		invoker := func(_ context.Context, _ string, _ interface{}, _ interface{}) error {
+		invoker := func(_ context.Context, _ string, _, _ interface{}) error {
 			panic("client panic")
 		}
 
@@ -419,7 +419,7 @@ func TestLogging_UnaryClientInterceptor(t *testing.T) {
 			PrintReqAndRes: true,
 		}}
 
-		invoker := func(_ context.Context, _ string, _ interface{}, _ interface{}) error {
+		invoker := func(_ context.Context, _ string, _, _ interface{}) error {
 			return nil
 		}
 
@@ -437,7 +437,7 @@ func TestLogging_UnaryClientInterceptor(t *testing.T) {
 	t.Run("slow successful call logs at warn level", func(t *testing.T) {
 		l := &logging{cfg: &Config{SlowThreshold: 10 * time.Millisecond}}
 
-		invoker := func(_ context.Context, _ string, _ interface{}, _ interface{}) error {
+		invoker := func(_ context.Context, _ string, _, _ interface{}) error {
 			time.Sleep(50 * time.Millisecond)
 			return nil
 		}
@@ -456,7 +456,7 @@ func TestLogging_UnaryClientInterceptor(t *testing.T) {
 	t.Run("fast successful call logs at info level", func(t *testing.T) {
 		l := &logging{cfg: &Config{SlowThreshold: time.Second}}
 
-		invoker := func(_ context.Context, _ string, _ interface{}, _ interface{}) error {
+		invoker := func(_ context.Context, _ string, _, _ interface{}) error {
 			return nil
 		}
 
@@ -623,7 +623,7 @@ func TestLogging_ContextPropagation(t *testing.T) {
 
 		ctx := context.WithValue(context.Background(), ctxKey{}, expectedValue)
 
-		invoker := func(ctx context.Context, _ string, _ any, _ any) error {
+		invoker := func(ctx context.Context, _ string, _, _ any) error {
 			value := ctx.Value(ctxKey{})
 			assert.Equal(t, expectedValue, value)
 			return nil
@@ -718,7 +718,7 @@ func BenchmarkUnaryServerInterceptor(b *testing.B) {
 func BenchmarkUnaryClientInterceptor(b *testing.B) {
 	l := &logging{cfg: &Config{SlowThreshold: time.Second}}
 
-	invoker := func(_ context.Context, _ string, _ interface{}, _ interface{}) error {
+	invoker := func(_ context.Context, _ string, _, _ interface{}) error {
 		return nil
 	}
 

@@ -112,5 +112,5 @@ func newConsoleWriter(string) (io.Writer, error) {
 type emptyWriter struct{}
 
 func (emptyWriter) Write([]byte) (n int, err error) {
-	return
+	return n, err
 }
