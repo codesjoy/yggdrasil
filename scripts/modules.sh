@@ -17,11 +17,11 @@
 #
 # Usage:
 #   scripts/modules.sh                selected modules (examples excluded by default)
-#   scripts/modules.sh --all          every module in the workspace
+#   scripts/modules.sh --all          all project modules
 #   scripts/modules.sh --no-examples  selected modules, examples always excluded
 #
 # Environment:
-#   MODULES          explicit module directories; bypasses all filtering
+#   MODULES          explicit module directories; may include examples, never third_party/
 #   INCLUDE_EXAMPLES 1 to keep the example modules (ignored by --no-examples)
 #
 # Module roots are the directories that contain a go.mod file, discovered
@@ -41,12 +41,37 @@ case "${1:-}" in
 	;;
 esac
 
-# An explicit MODULES list wins, but only when no mode flag was given: Task
-# exports its own evaluated variables into the environment of `sh:` commands,
-# so MODULES is also visible to the --all / --no-examples invocations and must
-# not override them.
-if [ -z "${1:-}" ] && [ -n "${MODULES:-}" ]; then
-	printf '%s\n' ${MODULES}
+repo_root=$(git rev-parse --show-toplevel)
+
+is_third_party() {
+	case "$1" in
+	"$repo_root/third_party" | "$repo_root/third_party/"*) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# Explicit selection may include examples, but never third-party modules.
+if [ "$mode" = selected ] && [ -n "${MODULES:-}" ]; then
+	selected=0
+	for candidate in $MODULES; do
+		case "$candidate" in
+		/*) module_dir=$candidate ;;
+		*) module_dir="$repo_root/$candidate" ;;
+		esac
+		if is_third_party "$module_dir"; then
+			continue
+		fi
+		if resolved=$(CDPATH= cd -P "$module_dir" 2>/dev/null && pwd -P) &&
+			is_third_party "$resolved"; then
+			continue
+		fi
+		printf '%s\n' "$module_dir"
+		selected=1
+	done
+	if [ "$selected" = 0 ]; then
+		echo "no modules selected; third_party/ modules are excluded" >&2
+		exit 1
+	fi
 	exit 0
 fi
 
@@ -57,13 +82,15 @@ no-examples) exclude_examples=1 ;;
 *) [ "${INCLUDE_EXAMPLES:-0}" = "1" ] || exclude_examples=1 ;;
 esac
 
-repo_root=$(git rev-parse --show-toplevel)
 git -C "${repo_root}" ls-files -c -o --exclude-standard -- ':(glob)**/go.mod' | while IFS= read -r go_mod; do
 	module_dir=$(dirname "${go_mod}")
 	if [ "${module_dir}" = "." ]; then
 		module_dir="${repo_root}"
 	else
 		module_dir="${repo_root}/${module_dir}"
+	fi
+	if is_third_party "$module_dir"; then
+		continue
 	fi
 	if [ "${exclude_examples}" = "1" ]; then
 		case "${module_dir}" in

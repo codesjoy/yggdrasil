@@ -19,7 +19,8 @@ document instead of restating its content.
 
 Yggdrasil is a multi-module Go workspace. `go.work` and `go.work.sum` **MUST NOT**
 be committed: the workspace file is a local convenience for IDE tooling, and the
-task runner discovers modules from `go.mod` files.
+task runner discovers modules from `go.mod` files. Module tasks exclude the
+root `third_party/` subtree, even when it is explicitly listed in `MODULES`.
 
 The workspace contains these five modules:
 

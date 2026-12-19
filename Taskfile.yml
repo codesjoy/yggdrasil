@@ -36,16 +36,6 @@ vars:
   EXCLUDE_TESTS: '{{default "" .EXCLUDE_TESTS}}'
   INCLUDE_EXAMPLES: '{{default "0" .INCLUDE_EXAMPLES}}'
 
-  # Module lists come from scripts/modules.sh, which discovers module roots
-  # from go.mod files (through git, not find/sed). MODULES_COVERAGE never
-  # includes the example modules, whatever INCLUDE_EXAMPLES says.
-  MODULES:
-    sh: 'INCLUDE_EXAMPLES="{{.INCLUDE_EXAMPLES}}" sh scripts/modules.sh'
-  MODULES_ALL:
-    sh: 'sh scripts/modules.sh --all'
-  MODULES_COVERAGE:
-    sh: 'sh scripts/modules.sh --no-examples'
-
 env:
   GOCACHE: '{{default (printf "%s/.cache/go-build" .ROOT_DIR) .GOCACHE}}'
   GOLANGCI_LINT_CACHE: '{{default (printf "%s/.cache/golangci-lint" .ROOT_DIR) .GOLANGCI_LINT_CACHE}}'
@@ -87,18 +77,27 @@ tasks:
 
   # ------------------------------------------------------- format and lint ---
 
+  # Resolve MODULES before looping, including when it comes from the CLI.
   fmt:
     desc: Format every module with the golangci-lint formatters
     deps: [tools:check]
+    vars:
+      MODULES_SELECTED: &selected_modules
+        sh: >-
+          MODULES={{default "" .MODULES | shellQuote}}
+          INCLUDE_EXAMPLES={{.INCLUDE_EXAMPLES | shellQuote}}
+          sh scripts/modules.sh
     cmds:
-      - for: {var: MODULES}
+      - for: {var: MODULES_SELECTED}
         cmd: 'cd "{{.ITEM}}" && GOWORK=off "{{.TOOL_DIR}}/golangci-lint{{exeExt}}" fmt --config="{{.GOLANGCI_LINT_CONFIG}}" ./...'
 
   fmt:check:
     desc: Verify formatting without rewriting source
     deps: [tools:check]
+    vars:
+      MODULES_SELECTED: *selected_modules
     cmds:
-      - for: {var: MODULES}
+      - for: {var: MODULES_SELECTED}
         cmd: |
           diff_out=$(cd "{{.ITEM}}" && GOWORK=off "{{.TOOL_DIR}}/golangci-lint{{exeExt}}" fmt --diff --config="{{.GOLANGCI_LINT_CONFIG}}" ./...)
           if [ -n "$diff_out" ]; then
@@ -110,31 +109,39 @@ tasks:
   go:lint:
     desc: Check formatting and run golangci-lint once per module
     deps: [tools:check]
+    vars:
+      MODULES_SELECTED: *selected_modules
     cmds:
       - task: fmt:check
-      - for: {var: MODULES}
+      - for: {var: MODULES_SELECTED}
         cmd: 'cd "{{.ITEM}}" && GOWORK=off "{{.TOOL_DIR}}/golangci-lint{{exeExt}}" run --config="{{.GOLANGCI_LINT_CONFIG}}"{{if .EXCLUDE_TESTS}} --exclude="{{.EXCLUDE_TESTS}}"{{end}} ./...'
 
   go:fix:
     desc: Apply formatting and safe lint fixes once per module
     deps: [tools:check]
+    vars:
+      MODULES_SELECTED: *selected_modules
     cmds:
       - task: fmt
-      - for: {var: MODULES}
+      - for: {var: MODULES_SELECTED}
         cmd: 'cd "{{.ITEM}}" && GOWORK=off "{{.TOOL_DIR}}/golangci-lint{{exeExt}}" run --config="{{.GOLANGCI_LINT_CONFIG}}" --fix ./...'
 
   # ---------------------------------------------------------------- testing ---
 
   test:
     desc: Run unit tests in every module
+    vars:
+      MODULES_SELECTED: *selected_modules
     cmds:
-      - for: {var: MODULES}
+      - for: {var: MODULES_SELECTED}
         cmd: 'cd "{{.ITEM}}" && GOWORK=off "{{.GO}}" test -count=1 -timeout={{.TEST_TIMEOUT}} ./...'
 
   test:race:
     desc: Run race-enabled tests in every module
+    vars:
+      MODULES_SELECTED: *selected_modules
     cmds:
-      - for: {var: MODULES}
+      - for: {var: MODULES_SELECTED}
         cmd: 'cd "{{.ITEM}}" && GOWORK=off "{{.GO}}" test -count=1 -race -timeout={{.TEST_TIMEOUT}} ./...'
 
   compat:grpc:
@@ -150,6 +157,9 @@ tasks:
 
   coverage:collect:
     desc: Generate coverage profiles and HTML reports (examples excluded)
+    vars:
+      MODULES_COVERAGE: &coverage_modules
+        sh: sh scripts/modules.sh --no-examples
     env:
       GO: '{{.GO}}'
     cmds:
@@ -159,6 +169,8 @@ tasks:
 
   coverage:check:
     desc: Check coverage against the COVERAGE threshold (examples excluded)
+    vars:
+      MODULES_COVERAGE: *coverage_modules
     env:
       GO: '{{.GO}}'
       COVERAGE: '{{.COVERAGE}}'
@@ -170,12 +182,17 @@ tasks:
 
   deps:tidy:
     desc: Tidy go.mod/go.sum in every module
+    vars:
+      MODULES_ALL: &all_modules
+        sh: sh scripts/modules.sh --all
     cmds:
       - for: {var: MODULES_ALL}
         cmd: 'cd "{{.ITEM}}" && GOWORK=off "{{.GO}}" mod tidy'
 
   deps:tidy:check:
     desc: Check go.mod/go.sum are tidy without modifying files
+    vars:
+      MODULES_ALL: *all_modules
     cmds:
       - for: {var: MODULES_ALL}
         cmd: |
@@ -298,6 +315,7 @@ tasks:
   check:fast:
     desc: 'Fast gate: go:lint (format and lint) + test'
     cmds:
+      - 'sh scripts/modules-test.sh'
       - task: go:lint
       - task: test
 
