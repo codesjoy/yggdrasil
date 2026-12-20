@@ -1,3 +1,10 @@
+---
+status: Stable
+applies_to: Yggdrasil v3
+document_type: reference documentation
+last_reviewed: TBD
+---
+
 # 00. Yggdrasil v3 Glossary
 
 > This glossary keeps terminology consistent across the English and Chinese documentation. Code identifiers are not translated.

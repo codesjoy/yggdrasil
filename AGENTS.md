@@ -78,12 +78,19 @@ The full rules are in the engineering standard, §2 and §5.
 - Exported identifiers need English GoDoc; the `revive` `exported` rule enforces
   it. Acronyms stay capitalised (`ID`, `URL`, `HTTP`, `RPC`, `REST`, `TLS`).
 - Errors crossing a service boundary use `github.com/codesjoy/pkg/basic/xerror`.
-  Framework and planner errors use `assembly.Error`. Always preserve the cause.
+  Errors exposed at App assembly, planning, and installation boundaries use
+  `assembly.Error`. Lower-level configuration and transport code may return its
+  own errors; the App boundary converts them while preserving the cause.
 - `context.Context` is the first parameter and is never stored in a long-lived
   struct.
 - No side effects in `init()`, no package-level provider registries.
 - Generated protobuf is never hand-edited; change the generator and run
   `task proto:generate`.
+- Do not write or copy a copyright header into a new hand-written `.go` or `.sh`
+  file. After creating the source, run `task copyright:add`, then
+  `task copyright:verify`. Generated files retain their generator-owned headers.
+  The add task adds missing headers; verify checks them. Neither task updates
+  the year in an existing header.
 
 ## Verification Commands
 
@@ -102,12 +109,16 @@ task check:strict     # check + race tests, examples included
 task doctor           # toolchain, pinned tools, git hooks
 ```
 
-During implementation, run focused checks for the affected packages or modules.
-Do not run a full gate after each edit. Before handoff, choose one gate: run
-`task check:strict` for runtime hot path or concurrency changes, otherwise
-`task check` for code changes. `task check:strict` already includes `task check`;
-do not run both for the same handoff. Documentation-only changes do not require
-Go gates. See the engineering standard §8.4 for details.
+Batch related implementation and test edits into a coherent work slice, then run
+the narrowest relevant check. Do not test after every small edit or rerun a
+passing check when its affected code has not changed. `task test MODULES=...`
+selects whole modules; use a direct command such as
+`GOWORK=off go test ./config/...` from the repository root for package-level
+verification. Before handoff, choose one gate: run `task check:strict` for
+runtime hot path or concurrency changes, otherwise `task check` for code
+changes. `task check:strict` already includes `task check`; do not run both or
+their component checks separately for the same handoff. Documentation-only
+changes do not require Go gates. See the engineering standard §8.4 for details.
 
 ## Change Workflow
 
@@ -118,23 +129,16 @@ Go gates. See the engineering standard §8.4 for details.
 3. Make the smallest coherent change, reusing existing interfaces.
 4. Add regression coverage at the narrowest useful layer.
 5. Regenerate only when a generator input changed.
-6. Run focused checks during development, then the applicable handoff gate.
+6. Complete verification as described in the "Verification Commands" section.
 7. Review the diff for scope creep and for files that should not be committed.
 8. Summarize with file references and the exact commands that were run.
 
 ## Commit and Review Rules
 
-Commit messages, branch names, and the review checklist are specified in the
-engineering standard §9. In short:
+Conventional Commits and branch syntax are enforced by `.gitlint` and the git
+hooks. Commit body, footer, and review requirements are defined in the
+engineering standard §9. Those sources are authoritative; do not duplicate the
+exact rules here.
 
-- Conventional Commits, enforced by gitlint: `feat(scope): subject`. The subject
-  is lowercase, at least eight characters, and does not end with a period. The
-  title is at most 72 characters, and body lines are at most 100 characters.
-- A small commit may omit the body. A body is required when a commit changes at
-  least 8 files, adds and deletes at least 200 lines in total, or contains
-  multiple behavior changes. A required body contains 1 to 4 concise bullet
-  points.
-- Branch names are `main`, `master`, `develop`, or
-  `(feature|release|hotfix)/<name>`.
-- A breaking change carries `!` and a `BREAKING CHANGE:` footer, and must be
+- A breaking change must carry `!` and a `BREAKING CHANGE:` footer, and must be
   called out explicitly in the review.

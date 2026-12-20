@@ -1,13 +1,22 @@
+---
+status: Guide
+applies_to: Yggdrasil v3
+document_type: engineering guide
+last_reviewed: TBD
+---
+
 # 08. Implementation Boundaries and Optimization Notes
 
 > This document adds implementation-facing constraints for the optimized documentation set: implementation status, tests, error shape, first hot reload boundary, and production failure semantics.
 
 ## 1. Document Status
 
-Each document should keep one of the following status values in the README status table or document header:
+Each numbered document keeps one of the following status values in both its
+README status table and its document header:
 
 | Status | Meaning |
 |---|---|
+| `Stable` | Current architecture or reference material; changes follow the compatibility policy |
 | `Implemented` | Implemented and covered by tests |
 | `Experimental` | Usable, but APIs may change |
 | `Design Baseline` | Design is accepted, implementation may be staged |

@@ -42,8 +42,15 @@ examples/protogen              generated protobuf  github.com/codesjoy/yggdrasil
   `github.com/codesjoy/yggdrasil/cmd/<name>/v3`.
 - Every module **MUST** build with `GOWORK=off`; the task runner always sets it
   so that each module is verified against its own `go.mod`.
-- Every `.go` and `.sh` file **MUST** carry the Apache 2.0 header with the holder
-  `The codesjoy Authors.`; `task copyright:verify` **MUST** pass.
+- Every hand-written `.go` and `.sh` file **MUST** carry the Apache 2.0 header
+  with the holder `The codesjoy Authors.`; `task copyright:verify` **MUST**
+  pass. Generated files are exempt and retain their generator-owned headers.
+  Contributors **MUST NOT** write or copy a header into a new source file or
+  choose its year manually. After creating the source, run
+  `task copyright:add`, then `task copyright:verify`. The add task fills in
+  missing headers with the configured current year; verify checks for the
+  required header and holder. Neither task updates the year in an existing
+  header.
 - Build output and local state **MUST NOT** be committed: `_output/`, `.cache/`,
   `bin/`, `.task/`.
 
@@ -103,21 +110,14 @@ and what each one owes the framework.
 - `Name()` **MUST** be non-empty, globally unique, and stable across releases,
   because it appears in `assembly.Spec`, in diagnostics, and in reload state.
   `Hub.Use` **MUST** reject a nil module, an empty name, and a duplicate name.
-- Every behaviour beyond `Name()` **MUST** be expressed as an optional interface,
-  declared in `module/module.go` alongside `Module`. The complete set is
-  `IsolationReporter` (`IsolationMode() IsolationMode`), `Dependent`
-  (`DependsOn() []string`), `Ordered` (`InitOrder() int`), `Configurable`
-  (`ConfigPath() string`), `ConfigSourceProvider`
-  (`ConfigSourceBuilders() map[string]configchain.ContextBuilder`),
-  `Initializable` (`Init(ctx, config.View) error`), `Startable`
-  (`Start(ctx) error`), `Stoppable` (`Stop(ctx) error`), `Reloadable`
-  (`PrepareReload(ctx, config.View) (ReloadCommitter, error)`), `ReloadCommitter`
-  (`Commit(ctx) error`, `Rollback(ctx) error`), `ReloadFinalizer`
-  (`FinalizeReload(ctx) error`), and `ReloadReporter`
-  (`ReloadState() ReloadState`).
-- A new behaviour **MUST** be added as a new optional interface with a type
-  assertion at the call site. `module.Module` **MUST NOT** be widened, and a
-  method **MUST NOT** be added to any existing exported interface (see §4.2).
+- Every behaviour beyond `Name()` **MUST** be expressed as an optional interface
+  with a type assertion at the call site. Optional module interfaces are
+  declared in `module/module.go`; capability-specific extension interfaces are
+  declared in `module/capability.go`. Those source files are authoritative, so
+  this document does not duplicate the complete interface set.
+- A new behaviour **MUST** use a new optional interface. `module.Module`
+  **MUST NOT** be widened, and a method **MUST NOT** be added to any existing
+  exported interface (see §4.2).
 - A module **MUST NOT** be registered after `Hub.Seal`. Registration always
   happens before seal, and `Hub.Use` rejects a late registration.
 
@@ -184,6 +184,12 @@ full lifecycle semantics.
   modules or capabilities. They are owned by the client and server runtimes. See
   [06](en/06-transport-discovery-and-observability.md) §6-§8 and
   [08](en/08-implementation-boundaries-and-optimization-notes.md) §8.2.
+- Yggdrasil core packages **MUST** own extension selection and request
+  lifecycle. External ecosystem modules **MAY** own control-plane connections,
+  resource formats, algorithms, and per-App state.
+- Core and ecosystem modules **MUST** use the existing discovery, balancer,
+  interceptor, and middleware contracts rather than introducing parallel
+  extension mechanisms.
 - The Hub **MUST** hold only long-lived, low-frequency, diagnosable capability
   carriers. See [02](en/02-module-hub-and-capability-model.md) §1.
 
@@ -279,8 +285,6 @@ Use this table to choose an extension point:
 - Standard-library sentinels (`errors.New` package variables, `fmt.Errorf` with
   `%w`, `errors.Is`, `errors.As`) **MAY** be used for internal, non-wire errors.
 - A wrapped error **MUST** preserve its cause, through `%w` or `xerror.Wrap`.
-- A test **MUST** assert the error code or reason, not merely that an error
-  occurred.
 - Driver errors, connection strings, credentials, and raw downstream response
   bodies **MUST NOT** be returned to callers or written to logs.
 
@@ -370,6 +374,8 @@ state machine.
   started, in reverse order. Compensation **MUST** continue even when an
   individual stop fails, and the errors **MUST** be aggregated.
 - Compensation paths **MUST** be safe to call more than once.
+- A discovery or routing pick **MUST** release its resources exactly once on
+  completion or cancellation.
 - In-process restart **MUST NOT** be implemented. Starting a stopped App fails
   as unsupported.
 - A resource created during `Compose` but not returned in the `BusinessBundle` is
@@ -583,9 +589,12 @@ state machine.
   it exercises only the exported surface.
 - A test that needs configuration **SHOULD** use `config/testutil` rather than
   assembling a manager by hand.
-- A test **MUST** assert the error code or reason through `errors.Is`,
-  `xerror.IsCode`, or `xerror.IsReason`. Asserting only that an error occurred
-  **MUST NOT** be accepted.
+- A test **MUST** assert the most specific stable error contract available. If
+  the error carries a code or reason, assert it through `xerror.IsCode`,
+  `xerror.IsReason`, or `errors.Is`; otherwise assert a sentinel through
+  `errors.Is` or a concrete error type through `errors.As`. Asserting only that
+  an error is non-nil is acceptable only when the error identity is explicitly
+  not part of the contract.
 
 ### 8.2 Minimum Coverage by Surface
 
@@ -642,16 +651,20 @@ task check:strict     # check + race tests, examples included
 task doctor           # toolchain, pinned tools, git hooks
 ```
 
-- During development, use the smallest relevant verification: targeted tests
-  and, for concurrency changes, targeted race tests in the affected packages.
-  Do not rerun a full repository gate after each edit. Use a wider check earlier
-  only when the issue cannot be validated locally.
+- During development, batch related implementation and test edits into a
+  coherent work slice, then run the smallest relevant verification. Do not run
+  tests after every small edit or repeat a passing check when its affected code
+  has not changed. Use a wider check earlier only when the issue cannot be
+  validated locally. For example, run `GOWORK=off go test ./config/...` from the
+  repository root to test a package tree; `task test MODULES=...` selects whole
+  modules, not individual packages. Concurrency changes **SHOULD** additionally
+  use targeted race tests in the affected packages.
 - Before handoff, code changes **MUST** pass one applicable full gate. Run
   `task check:strict` for runtime hot path or concurrency changes, or `task check`
   for other code changes. The strict gate includes `task check` and examples;
-  do not run both gates, or their component checks separately, for the same
-  handoff. If the full gate fails, fix and retest the failing scope before
-  retrying the chosen gate.
+  do not run both gates or their component checks separately for the same
+  handoff. If the full gate fails, fix and retest only the failing scope; rerun
+  the chosen full gate once the fix is ready.
 - Documentation-only changes do not require Go gates. Verify the relevant
   documentation and run `git diff --check`.
 - A change to a `cmd/protoc-gen-*` template **MUST** run `task proto:generate`
@@ -668,9 +681,9 @@ task doctor           # toolchain, pinned tools, git hooks
 - A new design term **MUST** be added to `en/00-glossary.md` and
   `zh_CN/00-术语表.md` before it is used in a numbered document.
 - Code identifiers **MUST NOT** be translated.
-- Each numbered document **MUST** declare its status — `Implemented`,
-  `Experimental`, `Design Baseline`, `Proposal`, or `Guide` — in its front
-  matter and in the documentation index.
+- Each numbered document **MUST** declare its status (`Stable`, `Implemented`,
+  `Experimental`, `Design Baseline`, `Proposal`, or `Guide`) in its front matter
+  and in the documentation index.
 - A proposal-level API **MUST** state its implementation status wherever it is
   documented.
 - A change to default selection, reload classification, or error semantics
@@ -678,19 +691,18 @@ task doctor           # toolchain, pinned tools, git hooks
 
 ### 9.2 Commit Messages
 
-A commit title **MUST** match:
-
-```text
-^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-zA-Z0-9_-]+\))?(!)?: [a-z].{8,}[^.]$
-```
+A commit title **MUST** pass the `title-match-regex` rule in `.gitlint`. That
+file is the executable source of truth for the exact title pattern.
 
 - The type **MUST** be one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`,
   `test`, `build`, `ci`, `chore`, `revert`.
 - The scope is optional. When present it **MUST** name a module or package
   boundary such as `app`, `transport`, or `config`. It **MUST NOT** name a layer,
   a file type, an issue number, or an author.
-- The subject **MUST** be lowercase, **MUST** be at least eight characters after
-  the type prefix, and **MUST NOT** end with a period.
+- The subject **MUST** begin with a lowercase letter, **MUST** be at least eight
+  characters, and **MUST NOT** end with a period. Characters after the first may
+  use uppercase where an acronym or proper noun requires it, such as `gRPC`,
+  `REST`, or `TLS`.
 - The title **MUST NOT** exceed 72 characters, and body lines **MUST NOT** exceed
   100 characters.
 - A small commit **MAY** omit the body. A body **MUST** be present when a
@@ -751,7 +763,3 @@ An AI-assisted change is held to the same rules as a human one.
 - When the repository, its tests, and the requested change disagree, follow the
   existing code unless the change explicitly updates the affected contract and
   its regression coverage.
-
-## Data plane ownership
-
-Core owns extension selection and request lifecycle. Ecosystem modules own control plane connections, resource formats, algorithms and per-App state. Use the existing discovery, balancer, interceptor and middleware contracts. A pick must release resources exactly once on completion or cancellation.
