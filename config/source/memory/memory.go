@@ -22,7 +22,7 @@ import (
 
 type memory struct {
 	name string
-	data map[string]any
+	data source.Data
 }
 
 func (m *memory) Kind() string {
@@ -34,7 +34,7 @@ func (m *memory) Name() string {
 }
 
 func (m *memory) Read() (source.Data, error) {
-	return source.NewMapData(configtree.NormalizeMap(m.data)), nil
+	return m.data, nil
 }
 
 func (m *memory) Close() error {
@@ -45,6 +45,6 @@ func (m *memory) Close() error {
 func NewSource(name string, data map[string]any) source.Source {
 	return &memory{
 		name: name,
-		data: configtree.NormalizeMap(data),
+		data: source.NewMapData(configtree.NormalizeMap(data)),
 	}
 }

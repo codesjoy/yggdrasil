@@ -67,6 +67,7 @@ func TestLoaderLoadFileSuccessAndDisabledSourceSkipped(t *testing.T) {
 		"app:\n  name: base\n"+
 			"yggdrasil:\n"+
 			"  config:\n"+
+			"    allow_file_override: true\n"+
 			"    sources:\n"+
 			"      - kind: file\n"+
 			"        config:\n"+
@@ -181,4 +182,122 @@ func TestLoaderLoadFileBuildAndLoadErrors(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "config source[0]")
 	require.Contains(t, err.Error(), "read failed")
+}
+
+func TestStageSourcesRejectsTypedNil(t *testing.T) {
+	buildErr := errors.New("build failed")
+	for _, wantErr := range []error{nil, buildErr} {
+		m := config.NewManager()
+		registry := NewRegistry()
+		registry.Register("custom", func(SourceSpec) (source.Source, config.Priority, error) {
+			return (*failingSource)(nil), config.PriorityFile, wantErr
+		})
+		err := m.LoadBatch(t.Context(), func(batch *config.Batch) error {
+			_, err := NewLoader(registry).StageSources(batch, []SourceSpec{{Kind: "custom"}}, "")
+			return err
+		})
+		if wantErr == nil {
+			require.ErrorContains(t, err, "config source is nil")
+		} else {
+			require.ErrorIs(t, err, wantErr)
+		}
+		require.NoError(t, m.Close())
+	}
+}
+
+func TestFileOverridePolicyAndDuplicateNames(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.yaml")
+	child := filepath.Join(dir, "next.yaml")
+	require.NoError(t, os.WriteFile(child, []byte("app: {name: other}"), 0o600))
+	for _, tc := range []struct {
+		name, setting, expected string
+		options                 []config.ManagerOption
+	}{
+		{"default", "", "app.name", nil},
+		{"first file opts in", "allow_file_override: true", "", nil},
+		{
+			"explicit enable", "allow_file_override: false", "",
+			[]config.ManagerOption{config.WithFileOverride(true)},
+		},
+		{
+			"explicit disable", "allow_file_override: true", "app.name",
+			[]config.ManagerOption{config.WithFileOverride(false)},
+		},
+		{"invalid", "allow_file_override: maybe", "boolean", nil},
+		{"duplicate name", "allow_file_override: true", "duplicate file layer", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := config.NewManagerWithOptions(tc.options...)
+			defer m.Close()
+			entry := "      - kind: file\n        name: second\n        config: {path: " + child + "}\n"
+			if tc.name == "duplicate name" {
+				entry += entry
+			}
+			text := "app: {name: base}\nyggdrasil:\n  config:\n    " + tc.setting +
+				"\n    sources:\n" + entry
+			require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+			sources, loaded, err := NewLoader(nil).LoadFile(m, path, true)
+			if tc.expected != "" {
+				require.ErrorContains(t, err, tc.expected)
+				require.False(t, loaded)
+				require.Nil(t, sources)
+				require.Empty(t, m.Snapshot().Map())
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, loaded)
+			require.Equal(t, "other", m.Section("app", "name").Value())
+		})
+	}
+}
+
+func TestBuildersSeeOnlyPrecedingCandidates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "main.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`yggdrasil:
+  config:
+    sources: [{kind: first}, {kind: second}]
+`), 0o600))
+	m := config.NewManager()
+	defer m.Close()
+	reg := NewRegistry()
+	reg.Register("first", func(SourceSpec) (source.Source, config.Priority, error) {
+		return memory.NewSource(
+			"first",
+			map[string]any{
+				"first": true,
+				"yggdrasil": map[string]any{
+					"config": map[string]any{
+						"sources": []any{map[string]any{"kind": "not-recursive"}},
+					},
+				},
+			},
+		), config.PriorityRemote, nil
+	})
+	reg.RegisterContext(
+		"second",
+		func(ctx BuildContext, _ SourceSpec) (source.Source, config.Priority, error) {
+			require.Equal(t, true, ctx.Snapshot.Section("first").Value())
+			require.Empty(t, m.Snapshot().Map())
+			return nil, config.PriorityRemote, nil
+		},
+	)
+	events := 0
+	m.Watch(nil, func(config.Snapshot) { events++ })
+	loader := NewLoader(reg)
+	_, _, err := loader.LoadFile(m, path, true)
+	require.ErrorContains(t, err, "source is nil")
+	require.Equal(t, 1, events)
+	require.Empty(t, m.Snapshot().Map())
+	reg.Register("second", func(SourceSpec) (source.Source, config.Priority, error) {
+		return memory.NewSource(
+			"second",
+			map[string]any{"second": true},
+		), config.PriorityRemote, nil
+	})
+	loaded, ok, err := loader.LoadFile(m, path, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Len(t, loaded, 3)
+	require.Equal(t, 2, events)
 }

@@ -109,3 +109,29 @@ func TestNewSourceParserSelection(t *testing.T) {
 	custom := NewSource("/tmp/a.unknown", false, json.Unmarshal).(*file)
 	require.NotNil(t, custom.parser)
 }
+
+func TestYAMLFallback(t *testing.T) {
+	for _, name := range []string{"config", "config.unknown"} {
+		path := filepath.Join(t.TempDir(), name)
+		require.NoError(t, os.WriteFile(path, []byte("enabled: true"), 0o600))
+		data, err := NewSource(path, false).Read()
+		require.NoError(t, err)
+		var out map[string]any
+		require.NoError(t, data.Unmarshal(&out))
+		require.Equal(t, true, out["enabled"])
+	}
+}
+
+func TestFileFormats(t *testing.T) {
+	for ext, content := range map[string]string{"yaml": "key: value", "toml": `key = "value"`, "json": `{"key":"value"}`} {
+		path := filepath.Join(t.TempDir(), "config."+ext)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		payload, err := NewSource(path, false).Read()
+		require.NoError(t, err)
+		var out map[string]any
+		require.NoError(t, payload.Unmarshal(&out))
+		require.Equal(t, "value", out["key"])
+		_, err = NewSource(path, false, nil).Read()
+		require.Error(t, err)
+	}
+}

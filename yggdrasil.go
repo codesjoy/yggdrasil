@@ -95,6 +95,7 @@ type configLayerSource struct {
 }
 
 type options struct {
+	configFileOverride      *bool
 	configPath              string
 	mode                    string
 	processDefaults         *bool
@@ -114,6 +115,15 @@ type Option func(*options) error
 // ErrProcessDefaultsAlreadyInstalled is returned when another active App owns
 // process-global compatibility defaults.
 var ErrProcessDefaultsAlreadyInstalled = yapp.ErrProcessDefaultsAlreadyInstalled
+
+// WithConfigFileOverride sets the same-priority file override policy at startup.
+// An explicit option takes precedence over the main file's declaration.
+func WithConfigFileOverride(allow bool) Option {
+	return func(opts *options) error {
+		opts.configFileOverride = &allow
+		return nil
+	}
+}
 
 // WithConfigPath overrides the config file path.
 func WithConfigPath(path string) Option {
@@ -368,6 +378,9 @@ func newFromOptions(appName string, rootOpts options) (*App, error) {
 
 func (rootOpts options) appOptions() []yapp.Option {
 	appOpts := make([]yapp.Option, 0, 6+len(rootOpts.configSources))
+	if rootOpts.configFileOverride != nil {
+		appOpts = append(appOpts, yapp.WithConfigFileOverride(*rootOpts.configFileOverride))
+	}
 	if rootOpts.configPath != "" {
 		appOpts = append(appOpts, yapp.WithConfigPath(rootOpts.configPath))
 	}

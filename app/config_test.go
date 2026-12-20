@@ -36,6 +36,7 @@ import (
 	"github.com/codesjoy/yggdrasil/v3/config/source"
 	"github.com/codesjoy/yggdrasil/v3/config/source/memory"
 	configtest "github.com/codesjoy/yggdrasil/v3/config/testutil"
+	"github.com/codesjoy/yggdrasil/v3/internal/settings"
 	"github.com/codesjoy/yggdrasil/v3/module"
 )
 
@@ -108,7 +109,15 @@ func TestInitLoadsConfigAndOptionSources(t *testing.T) {
 	require.NoError(t, os.WriteFile(
 		filepath.Join(dir, "config.yaml"),
 		[]byte(
-			"app:\n  startup_order: bootstrap\nyggdrasil:\n  config:\n    sources:\n      - kind: file\n        config:\n          path: ./config.override.yaml\n",
+			`app:
+  startup_order: bootstrap
+yggdrasil:
+  config:
+    allow_file_override: true
+    sources:
+      - kind: file
+        config: {path: ./config.override.yaml}
+`,
 		),
 		0o600,
 	))
@@ -140,6 +149,17 @@ func TestInitLoadsConfigAndOptionSources(t *testing.T) {
 	assert.Equal(t, "option", out.App.StartupOrder)
 }
 
+func stageTestConfig(opts *options, logger *slog.Logger) error {
+	return opts.configManager.LoadBatch(context.Background(), func(b *config.Batch) error {
+		_, err := stageConfig(b, opts, logger)
+		if err != nil {
+			return err
+		}
+		_, err = internalbootstrap.CompileSnapshot(b.Snapshot())
+		return err
+	})
+}
+
 func TestInitWithoutConfigFileLoadsDefaultEnvAndFlagSources(t *testing.T) {
 	withTestFlagSet(t)
 	chdir(t, t.TempDir())
@@ -148,7 +168,7 @@ func TestInitWithoutConfigFileLoadsDefaultEnvAndFlagSources(t *testing.T) {
 
 	manager := config.NewManager()
 	opts := &options{configManager: manager}
-	require.NoError(t, initConfigChainWithLogger(opts, bootstrapRuntimeLogger))
+	require.NoError(t, stageTestConfig(opts, bootstrapRuntimeLogger))
 
 	var out struct {
 		Mode   string `mapstructure:"mode"`
@@ -173,7 +193,7 @@ func TestInitConfigChainUsesExplicitLogger(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&global, nil)))
 
 	opts := &options{configManager: config.NewManager()}
-	require.NoError(t, initConfigChainWithLogger(
+	require.NoError(t, stageTestConfig(
 		opts,
 		slog.New(slog.NewJSONHandler(&explicit, nil)),
 	))
@@ -190,7 +210,7 @@ func TestInitLoadsBootstrapConfigSourcesFromEnv(t *testing.T) {
 
 	manager := config.NewManager()
 	opts := &options{configManager: manager}
-	require.NoError(t, initConfigChainWithLogger(opts, bootstrapRuntimeLogger))
+	require.NoError(t, stageTestConfig(opts, bootstrapRuntimeLogger))
 
 	var out struct {
 		Name string `mapstructure:"name"`
@@ -212,7 +232,7 @@ func TestInitLoadsBootstrapConfigSourcesFromFlagAfterEnv(t *testing.T) {
 
 	manager := config.NewManager()
 	opts := &options{configManager: manager}
-	require.NoError(t, initConfigChainWithLogger(opts, bootstrapRuntimeLogger))
+	require.NoError(t, stageTestConfig(opts, bootstrapRuntimeLogger))
 
 	var out struct {
 		Name string `mapstructure:"name"`
@@ -227,7 +247,7 @@ func TestInitExplicitMissingConfigStillFails(t *testing.T) {
 	os.Args = []string{"yggdrasil-test", "--yggdrasil-config=missing.yaml"}
 
 	opts := &options{configManager: config.NewManager()}
-	require.Error(t, initConfigChainWithLogger(opts, bootstrapRuntimeLogger))
+	require.Error(t, stageTestConfig(opts, bootstrapRuntimeLogger))
 }
 
 func TestInitWithConfigFileDoesNotLoadDefaultSources(t *testing.T) {
@@ -243,7 +263,7 @@ func TestInitWithConfigFileDoesNotLoadDefaultSources(t *testing.T) {
 
 	manager := config.NewManager()
 	opts := &options{configManager: manager}
-	require.NoError(t, initConfigChainWithLogger(opts, bootstrapRuntimeLogger))
+	require.NoError(t, stageTestConfig(opts, bootstrapRuntimeLogger))
 
 	var fw struct {
 		Mode string `mapstructure:"mode"`
@@ -260,7 +280,7 @@ func TestInitBootstrapConfigSourcesEnvControlDoesNotPolluteSnapshot(t *testing.T
 
 	manager := config.NewManager()
 	opts := &options{configManager: manager}
-	require.NoError(t, initConfigChainWithLogger(opts, bootstrapRuntimeLogger))
+	require.NoError(t, stageTestConfig(opts, bootstrapRuntimeLogger))
 
 	var fw struct {
 		Mode string `mapstructure:"mode"`
@@ -566,8 +586,9 @@ func TestValidateStartup_DoesNotFailForRuntimeResolvedBindings(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ct := configtest.New(t)
 			tt.configure(ct)
-			opts := &options{configManager: ct.Manager()}
-			require.NoError(t, validateStartupWithLogger(opts, bootstrapRuntimeLogger))
+			resolved, err := internalbootstrap.CompileSnapshot(ct.Manager().Snapshot())
+			require.NoError(t, err)
+			require.NoError(t, settings.Validate(resolved))
 		})
 	}
 }
@@ -586,8 +607,9 @@ func TestValidateStartup_Strict_FailsOnInvalidTLSSecurityProfileConfig(t *testin
 		"/tmp/missing-key.pem",
 	)
 
-	opts := &options{configManager: ct.Manager()}
-	require.Error(t, validateStartupWithLogger(opts, bootstrapRuntimeLogger))
+	resolved, err := internalbootstrap.CompileSnapshot(ct.Manager().Snapshot())
+	require.NoError(t, err)
+	require.Error(t, settings.Validate(resolved))
 }
 
 func TestInitializeLocked_FailsWhenDefaultLoggerHandlerBuilderIsMissingAtRuntime(t *testing.T) {
@@ -627,31 +649,6 @@ func TestInitializeLocked_FailsWhenServerTransportProviderIsMissingAtRuntime(t *
 	require.Error(t, app.initializeLocked(context.Background()))
 }
 
-// --- addManagedConfigSource ---
-
-func TestAddManagedConfigSource(t *testing.T) {
-	t.Run("adds source", func(t *testing.T) {
-		opts := &options{}
-		src := memory.NewSource("test", map[string]any{"k": "v"})
-		addManagedConfigSource(opts, src)
-		assert.Len(t, opts.managedConfigSources, 1)
-	})
-
-	t.Run("nil item skip", func(t *testing.T) {
-		opts := &options{}
-		addManagedConfigSource(opts, nil)
-		assert.Empty(t, opts.managedConfigSources)
-	})
-
-	t.Run("duplicate skip", func(t *testing.T) {
-		opts := &options{}
-		src := memory.NewSource("test", map[string]any{"k": "v"})
-		addManagedConfigSource(opts, src)
-		addManagedConfigSource(opts, src)
-		assert.Len(t, opts.managedConfigSources, 1)
-	})
-}
-
 // --- resolveIdentityLocked ---
 
 func TestResolveIdentityLocked(t *testing.T) {
@@ -660,7 +657,7 @@ func TestResolveIdentityLocked(t *testing.T) {
 			name: "already-set",
 			opts: &options{},
 		}
-		err := app.resolveIdentityLocked()
+		_, err := app.resolveIdentityLocked(settings.Resolved{})
 		require.NoError(t, err)
 		assert.Equal(t, "already-set", app.name)
 	})
@@ -670,27 +667,183 @@ func TestResolveIdentityLocked(t *testing.T) {
 			name: "  trimmed  ",
 			opts: &options{},
 		}
-		err := app.resolveIdentityLocked()
+		_, err := app.resolveIdentityLocked(settings.Resolved{})
 		require.NoError(t, err)
 		assert.Equal(t, "trimmed", app.name)
 	})
 
 	t.Run("nil app returns error", func(t *testing.T) {
 		var app *App
-		err := app.resolveIdentityLocked()
+		_, err := app.resolveIdentityLocked(settings.Resolved{})
 		require.Error(t, err)
 	})
 
 	t.Run("nil opts returns error", func(t *testing.T) {
 		app := &App{}
-		err := app.resolveIdentityLocked()
+		_, err := app.resolveIdentityLocked(settings.Resolved{})
 		require.Error(t, err)
 	})
 
 	t.Run("missing name returns error", func(t *testing.T) {
 		app := &App{opts: &options{}}
-		err := app.resolveIdentityLocked()
+		_, err := app.resolveIdentityLocked(settings.Resolved{})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "app name is required")
 	})
+}
+
+func TestStartupPublishesAllSourcesOnce(t *testing.T) {
+	withTestFlagSet(t)
+	t.Setenv(configSourcesEnvName, "bootstrap:env")
+	os.Args = append(os.Args, "--"+configSourcesFlagName+"=bootstrap:flag")
+	path := filepath.Join(t.TempDir(), "main.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`main: true
+yggdrasil:
+  config:
+    sources: [{kind: bootstrap, name: declared}]
+`), 0o600))
+	manager := config.NewManager()
+	var closed int32
+	var events []config.Snapshot
+	manager.Watch(nil, func(s config.Snapshot) { events = append(events, s) })
+	var order []string
+	builder := func(
+		ctx configchain.BuildContext,
+		spec configchain.SourceSpec,
+	) (source.Source, config.Priority, error) {
+		require.Empty(t, manager.Snapshot().Map())
+		for _, key := range order {
+			require.Equal(t, true, ctx.Snapshot.Section(key).Value())
+		}
+		if spec.Name == "declared" {
+			require.Equal(t, true, ctx.Snapshot.Section("main").Value())
+		}
+		order = append(order, spec.Name)
+		return &mockConfigSource{
+			name:       spec.Name,
+			closeCount: &closed,
+			data:       map[string]any{spec.Name: true},
+		}, config.PriorityRemote, nil
+	}
+	app := newTestApp(
+		t,
+		"startup-order",
+		WithConfigPath(path),
+		WithConfigManager(manager),
+		WithConfigSourceBuilder("bootstrap", builder),
+		WithConfigSource(
+			"option",
+			config.PriorityOverride,
+			&mockConfigSource{
+				name:       "option",
+				closeCount: &closed,
+				data:       map[string]any{"option": true},
+			},
+		),
+	)
+	require.NoError(t, app.initializeLocked(t.Context()))
+	require.Equal(t, []string{"env", "flag", "declared"}, order)
+	require.Len(t, events, 2)
+	for _, key := range []string{"env", "flag", "main", "declared", "option"} {
+		require.Equal(t, true, events[1].Section(key).Value())
+	}
+	require.NoError(t, app.Stop(t.Context()))
+	require.Equal(t, int32(4), atomic.LoadInt32(&closed))
+	require.NoError(t, manager.Close())
+	require.Equal(t, int32(4), atomic.LoadInt32(&closed))
+}
+
+func TestStartupFailurePreservesInjectedManager(t *testing.T) {
+	for _, tc := range []struct{ name, body, reason string }{
+		{"file", "bad: [", "yaml"},
+		{"declaration", "yggdrasil: {config: {sources: [{kind: missing}]}}", "not supported"},
+		{"shape", "server: {}", "legacy top-level key"},
+		{"decode", "yggdrasil: {server: true}", "server"},
+		{"plan", "yggdrasil: {mode: invalid}", "unsupported mode"},
+		{"validation", `yggdrasil:
+  admin: {validation: {strict: true}}
+  transports:
+    security:
+      profiles:
+        broken:
+          type: tls
+          config:
+            server: {cert_file: /missing-test-cert, key_file: /missing-test-key}`, "profile"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withTestFlagSet(t)
+			t.Setenv(configSourcesEnvName, "candidate:bootstrap")
+			path := filepath.Join(t.TempDir(), "main.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.body), 0o600))
+			manager := config.NewManager()
+			defer manager.Close()
+			require.NoError(
+				t,
+				manager.LoadLayer(
+					"original",
+					config.PriorityDefaults,
+					memory.NewSource("original", map[string]any{"original": true}),
+				),
+			)
+			events := 0
+			manager.Watch(nil, func(config.Snapshot) { events++ })
+			var closed int32
+			app := newTestApp(
+				t,
+				"startup-rollback",
+				WithConfigPath(path),
+				WithConfigManager(manager),
+				WithConfigSourceBuilder(
+					"candidate",
+					func(
+						configchain.BuildContext,
+						configchain.SourceSpec,
+					) (source.Source, config.Priority, error) {
+						return &mockConfigSource{
+							name:       "candidate",
+							closeCount: &closed,
+							data:       map[string]any{"candidate": true},
+						}, config.PriorityRemote, nil
+					},
+				),
+			)
+			err := app.initializeLocked(t.Context())
+			require.ErrorContains(t, err, tc.reason)
+			require.Equal(t, 1, events)
+			require.Equal(t, int32(1), atomic.LoadInt32(&closed))
+			require.Equal(t, map[string]any{"original": true}, manager.Snapshot().Map())
+			_, ok := app.Identity()
+			require.False(t, ok)
+		})
+	}
+}
+
+func TestAppFileOverrideOption(t *testing.T) {
+	withTestFlagSet(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.yaml")
+	other := filepath.Join(dir, "other.yaml")
+	require.NoError(t, os.WriteFile(other, []byte("port: 2"), 0o600))
+	require.NoError(
+		t,
+		os.WriteFile(
+			path,
+			[]byte(
+				"port: 1\nyggdrasil:\n  config:\n    allow_file_override: true\n"+
+					"    sources:\n      - kind: file\n        config: {path: "+other+"}\n",
+			),
+			0o600,
+		),
+	)
+	manager := config.NewManager()
+	defer manager.Close()
+	app := newTestApp(
+		t,
+		"explicit-false",
+		WithConfigManager(manager),
+		WithConfigPath(path),
+		WithConfigFileOverride(false),
+	)
+	require.ErrorContains(t, app.initializeLocked(t.Context()), "config:port")
+	require.Empty(t, manager.Snapshot().Map())
 }

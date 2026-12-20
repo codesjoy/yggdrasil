@@ -28,6 +28,7 @@ import (
 	internalassembly "github.com/codesjoy/yggdrasil/v3/app/internal/assembly"
 	yassembly "github.com/codesjoy/yggdrasil/v3/assembly"
 	"github.com/codesjoy/yggdrasil/v3/config"
+	internalidentity "github.com/codesjoy/yggdrasil/v3/internal/identity"
 	"github.com/codesjoy/yggdrasil/v3/internal/settings"
 	"github.com/codesjoy/yggdrasil/v3/module"
 	"github.com/codesjoy/yggdrasil/v3/transport/runtime/server"
@@ -69,13 +70,18 @@ func (a *App) plannedModules(candidates ...settings.Resolved) []module.Module {
 	return mods
 }
 
-func (a *App) assemblyInputWithResolvedLocked(resolved settings.Resolved) yassembly.Input {
-	return a.assemblyInputWithSnapshot(resolved, a.opts.configManager.Snapshot())
-}
-
 func (a *App) assemblyInputWithSnapshot(
 	resolved settings.Resolved,
 	snapshot config.Snapshot,
+) yassembly.Input {
+	return a.assemblyInput(resolved, snapshot, a.identity, a.opts.configSourceKinds)
+}
+
+func (a *App) assemblyInput(
+	resolved settings.Resolved,
+	snapshot config.Snapshot,
+	identity internalidentity.Identity,
+	kinds []string,
 ) yassembly.Input {
 	if a.opts.mode != "" {
 		resolved.Mode = a.opts.mode
@@ -91,13 +97,13 @@ func (a *App) assemblyInputWithSnapshot(
 	overrides = append(overrides, a.opts.planOverrides...)
 	return yassembly.Input{
 		Identity: yassembly.IdentitySpec{
-			AppName:   a.identity.AppName,
-			Namespace: a.identity.Namespace,
-			Version:   a.identity.Version,
-			Region:    a.identity.Region,
-			Zone:      a.identity.Zone,
-			Campus:    a.identity.Campus,
-			Metadata:  a.identity.MetadataCopy(),
+			AppName:   identity.AppName,
+			Namespace: identity.Namespace,
+			Version:   identity.Version,
+			Region:    identity.Region,
+			Zone:      identity.Zone,
+			Campus:    identity.Campus,
+			Metadata:  identity.MetadataCopy(),
 		},
 		Resolved:        resolved,
 		Snapshot:        snapshot,
@@ -106,34 +112,13 @@ func (a *App) assemblyInputWithSnapshot(
 		ProcessDefaults: a.opts.processDefaults,
 		ConfigSourceKinds: append(
 			[]string(nil),
-			a.opts.configSourceKinds...,
+			kinds...,
 		),
 		DirectConfigSourceKinds: append(
 			[]string(nil),
 			a.opts.directSourceKinds...,
 		),
 	}
-}
-
-func (a *App) buildAssemblyResult(ctx context.Context) (*yassembly.Result, error) {
-	if a == nil || a.opts == nil {
-		return nil, nil
-	}
-	return a.buildAssemblyResultWithResolved(ctx, a.opts.resolvedSettings)
-}
-
-func (a *App) buildAssemblyResultWithResolved(
-	ctx context.Context,
-	resolved settings.Resolved,
-) (*yassembly.Result, error) {
-	if a == nil || a.opts == nil {
-		return nil, nil
-	}
-	result, err := yassembly.Plan(ctx, a.assemblyInputWithResolvedLocked(resolved))
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
 }
 
 func effectiveResolved(result *yassembly.Result, fallback settings.Resolved) settings.Resolved {

@@ -18,6 +18,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/codesjoy/yggdrasil/v3/admin/governor"
@@ -58,15 +60,12 @@ type options struct {
 	configSourceKinds  []string
 	directSourceKinds  []string
 
-	managedConfigSources          []source.Source
-	configSourceCleanupRegistered bool
-	configFileLoaded              bool
-	managedConfigSourcesClosed    bool
-	managedConfigManagerClosed    bool
-	processDefaults               bool
-	resolvedSettings              settings.Resolved
-	modules                       []module.Module
-	capabilityRegistrations       []CapabilityRegistration
+	configFileOverride      *bool
+	releaseConfigSources    func() error
+	processDefaults         bool
+	resolvedSettings        settings.Resolved
+	modules                 []module.Module
+	capabilityRegistrations []CapabilityRegistration
 }
 
 func (opts *options) buildLifecycleOptions() []lifecycleOption {
@@ -170,6 +169,15 @@ func WithPlanOverrides(overrides ...yassembly.Override) Option {
 	}
 }
 
+// WithConfigFileOverride sets the same-priority file override policy at startup.
+// An explicit option takes precedence over the main file's declaration.
+func WithConfigFileOverride(allow bool) Option {
+	return func(opts *options) error {
+		opts.configFileOverride = &allow
+		return nil
+	}
+}
+
 // WithConfigPath overrides the config file path.
 func WithConfigPath(path string) Option {
 	return func(opts *options) error {
@@ -184,8 +192,14 @@ func WithConfigSource(name string, priority config.Priority, src source.Source) 
 		if src == nil {
 			return nil
 		}
+		if v := reflect.ValueOf(src); v.Kind() == reflect.Pointer && v.IsNil() {
+			return fmt.Errorf("config source %q is nil", name)
+		}
 		for _, item := range opts.configSources {
-			if item.Source == src {
+			if reflect.ValueOf(src).Comparable() && item.Source == src {
+				if item.Name == name && src.Kind() == "file" {
+					return fmt.Errorf("duplicate file layer %q", name)
+				}
 				return nil
 			}
 		}

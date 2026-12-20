@@ -17,6 +17,7 @@ package configtree
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"sync"
 	"unsafe"
@@ -45,16 +46,24 @@ func NormalizeMap(src map[string]any) map[string]any {
 	return newCloneState().normalizeAny(src).(map[string]any)
 }
 
+// NormalizeSnapshot clones a tree and reports whether decoding could copy a
+// typed reference by assignment. The flag travels with the immutable tree.
+func NormalizeSnapshot(v any) (any, bool) {
+	s := newCloneState()
+	out := s.normalizeAny(v)
+	return out, s.typed
+}
+
 type cloneKey struct {
-	typ  reflect.Type
-	ptr  uintptr
-	len  int
-	cap  int
-	kind reflect.Kind
+	typ reflect.Type
+	ptr uintptr
+	len int
+	cap int
 }
 
 type cloneState struct {
 	objects map[cloneKey]reflect.Value
+	typed   bool
 }
 
 var structCloneFields sync.Map // map[reflect.Type][]int
@@ -111,6 +120,10 @@ func (s *cloneState) normalizeAny(v any) any {
 		complex64,
 		complex128:
 		return v
+	case map[string]any, map[any]any:
+		return s.normalizeMap(reflect.ValueOf(v), true).Interface()
+	case []any:
+		return s.normalizeSlice(reflect.ValueOf(v)).Interface()
 	default:
 		return s.normalize(reflect.ValueOf(v)).Interface()
 	}
@@ -127,7 +140,7 @@ func (s *cloneState) normalize(value reflect.Value) reflect.Value {
 	case reflect.Pointer:
 		return s.normalizePointer(value)
 	case reflect.Map:
-		return s.normalizeMap(value)
+		return s.normalizeMap(value, false)
 	case reflect.Slice:
 		return s.normalizeSlice(value)
 	case reflect.Array:
@@ -143,6 +156,9 @@ func (s *cloneState) normalizeInterface(value reflect.Value) reflect.Value {
 	if value.IsNil() {
 		return reflect.Zero(value.Type())
 	}
+	if value.NumMethod() == 0 {
+		return reflect.ValueOf(s.normalizeAny(value.Interface()))
+	}
 	cloned := s.normalize(value.Elem())
 	out := reflect.New(value.Type()).Elem()
 	out.Set(cloned)
@@ -157,17 +173,25 @@ func (s *cloneState) normalizePointer(value reflect.Value) reflect.Value {
 	if cloned, ok := s.objects[key]; ok {
 		return cloned
 	}
+	s.typed = true
 	out := reflect.New(value.Type().Elem())
 	s.objects[key] = out
 	out.Elem().Set(s.normalize(value.Elem()))
 	return out
 }
 
-func (s *cloneState) normalizeMap(value reflect.Value) reflect.Value {
+func (s *cloneState) normalizeMap(value reflect.Value, dynamic bool) reflect.Value {
 	if value.IsNil() {
 		return reflect.Zero(value.Type())
 	}
+	// Only dynamic positions allow the normalized map type to change. A
+	// concrete field such as []map[any]any must retain its declared element type.
+	outType := value.Type()
+	if dynamic && outType == reflect.TypeFor[map[any]any]() {
+		outType = reflect.TypeFor[map[string]any]()
+	}
 	key := objectKey(value)
+	key.typ = outType
 	if cloned, ok := s.objects[key]; ok {
 		return cloned
 	}
@@ -181,17 +205,10 @@ func (s *cloneState) normalizeMap(value reflect.Value) reflect.Value {
 		return result
 	}
 	if src, ok := value.Interface().(map[string]string); ok {
-		out := make(map[string]string, len(src))
+		out := maps.Clone(src)
 		result := reflect.ValueOf(out)
 		s.objects[key] = result
-		for k, v := range src {
-			out[k] = v
-		}
 		return result
-	}
-	outType := value.Type()
-	if value.Type() == reflect.TypeOf(map[any]any{}) {
-		outType = reflect.TypeOf(map[string]any{})
 	}
 	out := reflect.MakeMapWithSize(outType, value.Len())
 	s.objects[key] = out
@@ -259,26 +276,21 @@ func (s *cloneState) normalizeStruct(value reflect.Value) reflect.Value {
 	if len(fields) == 0 {
 		return value
 	}
+	s.typed = true
 	out := reflect.New(value.Type()).Elem()
 	out.Set(value)
 	for _, index := range fields {
 		sourceField := writableField(out.Field(index))
-		writableField(out.Field(index)).Set(s.normalize(sourceField))
+		sourceField.Set(s.normalize(sourceField))
 	}
 	return out
 }
 
 func objectKey(value reflect.Value) cloneKey {
-	key := cloneKey{typ: value.Type(), kind: value.Kind()}
-	switch value.Kind() {
-	case reflect.Pointer:
-		key.ptr = value.Pointer()
-	case reflect.Map, reflect.Slice:
-		key.ptr = uintptr(value.UnsafePointer())
-		if value.Kind() == reflect.Slice {
-			key.len = value.Len()
-			key.cap = value.Cap()
-		}
+	key := cloneKey{typ: value.Type(), ptr: value.Pointer()}
+	if value.Kind() == reflect.Slice {
+		key.len = value.Len()
+		key.cap = value.Cap()
 	}
 	return key
 }

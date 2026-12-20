@@ -65,17 +65,17 @@ func TestWatchMethodErrorExitAndEvent(t *testing.T) {
 	}
 
 	f.fw.Events <- fsnotify.Event{Name: path, Op: fsnotify.Write}
-	data, err := f.watch()
+	data, err := f.watch(nil)
 	require.NoError(t, err)
 	require.NotNil(t, data)
 
 	watchErr := errors.New("watch error")
 	f.fw.Errors <- watchErr
-	_, err = f.watch()
+	_, err = f.watch(nil)
 	require.ErrorIs(t, err, watchErr)
 
 	close(f.exit)
-	_, err = f.watch()
+	_, err = f.watch(nil)
 	require.ErrorIs(t, err, errSourceClosed)
 }
 
@@ -95,37 +95,22 @@ func TestWatchMethodExitWhileWaiting(t *testing.T) {
 		close(f.exit)
 	}()
 
-	_, err := f.watch()
+	_, err := f.watch(nil)
 	require.ErrorIs(t, err, errSourceClosed)
 }
 
-func TestWatchMethodRenameBranch(t *testing.T) {
+func TestReattachExistingFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	require.NoError(t, os.WriteFile(path, []byte("app:\n  name: demo\n"), 0o600))
 
 	fw, err := fsnotify.NewWatcher()
 	require.NoError(t, err)
-	// fsnotify closes Events when the watcher is closed; closing it would race
-	// with the synthetic send below, so leave the watcher open for the test.
-
-	f := &file{
-		path:   path,
-		parser: yaml.Unmarshal,
-		exit:   make(chan bool),
-		fw:     fw,
-	}
-
-	go func() {
-		fw.Events <- fsnotify.Event{
-			Name: filepath.Join(dir, "not-exists.yaml"),
-			Op:   fsnotify.Rename,
-		}
-	}()
-
-	data, err := f.watch()
-	require.NoError(t, err)
-	require.NotNil(t, data)
+	defer fw.Close()
+	// Exercise reattachment without writing to the backend-owned event channel.
+	f := &file{path: path, exit: make(chan bool)}
+	require.NoError(t, f.reattach(fw, nil))
+	require.Contains(t, fw.WatchList(), path)
 }
 
 func TestWatchMethodEventPathMissing(t *testing.T) {
@@ -141,7 +126,7 @@ func TestWatchMethodEventPathMissing(t *testing.T) {
 	}
 
 	f.fw.Events <- fsnotify.Event{Name: path, Op: fsnotify.Write}
-	_, err := f.watch()
+	_, err := f.watch(nil)
 	require.Error(t, err)
 	require.True(t, errors.Is(err, os.ErrNotExist))
 }
@@ -185,7 +170,7 @@ func TestWatchIgnoresChmodAndClosesDuringReplacement(t *testing.T) {
 	}
 	f.fw.Events <- fsnotify.Event{Name: path, Op: fsnotify.Chmod}
 	f.fw.Events <- fsnotify.Event{Name: path, Op: fsnotify.Write}
-	data, err := f.watch()
+	data, err := f.watch(nil)
 	require.NoError(t, err)
 	require.NotNil(t, data)
 	require.Empty(t, f.fw.Events)
@@ -233,4 +218,31 @@ func TestWatchReattachesAfterAtomicReplacement(t *testing.T) {
 	waitFor("replacement")
 	require.NoError(t, os.WriteFile(path, []byte("value: after"), 0o600))
 	waitFor("after")
+}
+
+func TestWatchReportsReadErrorAndRecoversAfterDelete(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("value: original"), 0o600))
+	src := NewSource(path, true).(*file)
+	defer src.Close()
+	changes, err := src.Watch()
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	select {
+	case data := <-changes:
+		var out map[string]any
+		require.NotNil(t, data)
+		require.ErrorIs(t, data.Unmarshal(&out), os.ErrNotExist)
+	case <-time.After(3 * time.Second):
+		t.Fatal("no file removal diagnostic")
+	}
+	require.NoError(t, os.WriteFile(path, []byte("value: restored"), 0o600))
+	select {
+	case data := <-changes:
+		var out map[string]any
+		require.NoError(t, data.Unmarshal(&out))
+		require.Equal(t, "restored", out["value"])
+	case <-time.After(3 * time.Second):
+		t.Fatal("no update after recreation")
+	}
 }

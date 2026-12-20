@@ -287,8 +287,7 @@ func (a *App) stopResources(ctx context.Context) error {
 		err = errors.Join(err, a.lifecycle.Stop(ctx))
 		err = errors.Join(err, a.shutdownRuntimeAdapters(ctx))
 		if a.opts != nil {
-			err = errors.Join(err, closeManagedConfigSources(a.opts))
-			err = errors.Join(err, closeManagedConfigManager(a.opts))
+			err = errors.Join(err, closeManagedConfig(a.opts))
 		}
 		a.stopErr = err
 		close(a.stopDone)
@@ -463,19 +462,11 @@ func (a *App) initializeLocked(ctx context.Context) (err error) {
 }
 
 func (a *App) preparePlanLocked(ctx context.Context) error {
-	if err := initConfigChainWithLogger(a.opts, a.runtimeLogger()); err != nil {
-		return wrapAssemblyStageError("prepare", err)
-	}
-	if err := a.resolveIdentityLocked(); err != nil {
-		return wrapAssemblyStageError("prepare", err)
-	}
-	planResult, err := a.buildAssemblyResult(ctx)
+	planResult, err := a.loadStartupPlan(ctx, a.runtimeLogger())
 	if err != nil {
 		return wrapAssemblyStageError("prepare", err)
 	}
 	a.lastPlanResult = planResult
-	a.stableInputSnapshot = a.opts.configManager.Snapshot()
-	a.opts.resolvedSettings = planResult.EffectiveResolved
 	a.planMu.Lock()
 	a.stablePlanResult = planResult
 	a.planMu.Unlock()
@@ -492,9 +483,6 @@ func (a *App) preparePlanLocked(ctx context.Context) error {
 }
 
 func (a *App) prepareServicesLocked() error {
-	if err := validateStartupWithLogger(a.opts, a.runtimeLogger()); err != nil {
-		return wrapAssemblyStageError("prepare", err)
-	}
 	if err := initGovernor(a.opts); err != nil {
 		return wrapAssemblyStageError("prepare", err)
 	}
@@ -546,7 +534,7 @@ func (a *App) installConfigWatchLocked() {
 	a.configWake = make(chan struct{}, 1)
 	a.configStop = make(chan struct{})
 	a.configDone = make(chan struct{})
-	a.configLastApplied = string(a.opts.configManager.Snapshot().Bytes())
+	a.configLastApplied = string(a.stableInputSnapshot.Bytes())
 	a.configPendingValid = false
 	a.watchStarted = true
 	a.watchMu.Unlock()
@@ -677,7 +665,7 @@ func (a *App) initHub(ctx context.Context) error {
 	a.hub.SetCapabilityBindings(
 		selectedCapabilityBindings(a.lastPlanResult, a.opts.resolvedSettings),
 	)
-	if err := a.hub.Init(ctx, a.opts.configManager.Snapshot()); err != nil {
+	if err := a.hub.Init(ctx, a.stableInputSnapshot); err != nil {
 		return err
 	}
 	if err := a.currentRuntimeSnapshot().validateClients(); err != nil {

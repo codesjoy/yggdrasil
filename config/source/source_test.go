@@ -137,3 +137,23 @@ func TestExpandEnvPlaceholdersInValue(t *testing.T) {
 	_, err = ExpandEnvPlaceholdersInValue("scope", map[string]any{"x": "${NOT_FOUND}"})
 	require.Error(t, err)
 }
+
+func TestDecodeMapIsolatesData(t *testing.T) {
+	original := map[string]any{"list": []any{1}}
+	data := NewMapData(original)
+	got, _, err := DecodeMap(data)
+	require.NoError(t, err)
+	got["list"].([]any)[0] = 2
+	require.Equal(t, 1, original["list"].([]any)[0])
+	var typed struct{ List any }
+	require.NoError(t, data.Unmarshal(&typed))
+	typed.List.([]any)[0] = 3
+	require.Equal(t, 1, original["list"].([]any)[0])
+	for _, empty := range []Data{nil, (*mapData)(nil), NewBytesData(nil, nil)} {
+		_, _, err = DecodeMap(empty)
+		require.Error(t, err)
+	}
+	parsed, _, err := DecodeMap(NewBytesData([]byte(`{"key":true}`), json.Unmarshal))
+	require.NoError(t, err)
+	require.Equal(t, true, parsed["key"])
+}

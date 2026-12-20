@@ -18,6 +18,7 @@ package testutil
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/codesjoy/yggdrasil/v3/config"
@@ -73,22 +74,12 @@ func (ct *T) flush() {
 }
 
 func applySet(dst map[string]any, key string, val any) {
-	parts := pathSegments(key)
-	tmp := dst
-	for _, part := range parts[:len(parts)-1] {
-		next, ok := tmp[part].(map[string]any)
-		if !ok {
-			next = map[string]any{}
-			tmp[part] = next
-		}
-		tmp = next
-	}
-	tmp[parts[len(parts)-1]] = val
+	config.SetPath(dst, val, pathSegments(key)...)
 }
 
 func pathSegments(key string) []string {
 	parts := make([]string, 0, 8)
-	current := ""
+	var current strings.Builder
 	inBraces := false
 	for _, r := range key {
 		switch {
@@ -97,14 +88,14 @@ func pathSegments(key string) []string {
 		case r == '}':
 			inBraces = false
 		case r == '.' && !inBraces:
-			parts = append(parts, current)
-			current = ""
+			parts = append(parts, current.String())
+			current.Reset()
 		default:
-			current += string(r)
+			current.WriteRune(r)
 		}
 	}
-	if current != "" {
-		parts = append(parts, current)
+	if current.Len() > 0 {
+		parts = append(parts, current.String())
 	}
 	if len(parts) == 0 {
 		panic(fmt.Sprintf("invalid config key %q", key))

@@ -20,10 +20,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
+
+	"github.com/codesjoy/yggdrasil/v3/internal/configtree"
 )
 
 // Data is a source snapshot payload.
@@ -60,6 +63,9 @@ func (c *bytesData) Bytes() []byte {
 }
 
 func (c *bytesData) Unmarshal(v any) error {
+	if c.parser == nil {
+		return errors.New("config parser is nil")
+	}
 	return c.parser(c.data, v)
 }
 
@@ -78,6 +84,10 @@ func (c *mapData) Bytes() []byte {
 }
 
 func (c *mapData) Unmarshal(v any) error {
+	if out, ok := v.(*map[string]any); ok && out != nil && *out == nil {
+		*out = configtree.NormalizeMap(c.data)
+		return nil
+	}
 	config := mapstructure.DecoderConfig{
 		DecodeHook: mapstructure.ComposeDecodeHookFunc(
 			mapstructure.TextUnmarshallerHookFunc(),
@@ -89,7 +99,30 @@ func (c *mapData) Unmarshal(v any) error {
 	if err != nil {
 		return err
 	}
-	return decoder.Decode(c.data)
+	return decoder.Decode(configtree.NormalizeMap(c.data))
+}
+
+// DecodeMap returns an isolated configuration tree and reports whether it may
+// contain typed references. Third-party payloads retain their Unmarshal contract.
+func DecodeMap(data Data) (map[string]any, bool, error) {
+	if data == nil ||
+		reflect.ValueOf(data).Kind() == reflect.Pointer && reflect.ValueOf(data).IsNil() {
+		return nil, false, errors.New("config source data is nil")
+	}
+	var raw map[string]any
+	if payload, ok := data.(*mapData); ok {
+		raw = payload.data
+	} else {
+		raw = make(map[string]any)
+		if err := data.Unmarshal(&raw); err != nil {
+			return nil, false, err
+		}
+	}
+	if raw == nil {
+		return map[string]any{}, false, nil
+	}
+	cloned, typed := configtree.NormalizeSnapshot(raw)
+	return cloned.(map[string]any), typed, nil
 }
 
 // Parser is the parser of the source.
@@ -115,7 +148,7 @@ func (p *Parser) UnmarshalText(text []byte) error {
 
 // ParseParser parses a string to parser.
 func ParseParser(text string) (Parser, error) {
-	var p Parser = func([]byte, any) error { return nil }
+	var p Parser
 	err := p.UnmarshalText([]byte(text))
 	return p, err
 }

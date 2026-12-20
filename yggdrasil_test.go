@@ -260,6 +260,14 @@ func TestNewWithEmptyAppName(t *testing.T) {
 }
 
 func TestWithOptions(t *testing.T) {
+	t.Run("WithConfigFileOverride", func(t *testing.T) {
+		var opts options
+		require.Nil(t, opts.configFileOverride)
+		require.NoError(t, WithConfigFileOverride(false)(&opts))
+		require.NotNil(t, opts.configFileOverride)
+		require.False(t, *opts.configFileOverride)
+		require.Len(t, opts.appOptions(), len(options{}.appOptions())+1)
+	})
 	t.Run("WithConfigPath", func(t *testing.T) {
 		opts := options{}
 		err := WithConfigPath("/etc/config.yaml")(&opts)

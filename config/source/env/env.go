@@ -69,16 +69,16 @@ func (e *env) Read() (source.Data, error) {
 				continue
 			}
 		}
-		parsed := e.parseValue(value)
-		if e.parseArray {
+		var parsed any
+		if e.parseArray && strings.Contains(value, e.arraySep) {
 			values := strings.Split(value, e.arraySep)
-			if len(values) > 1 {
-				items := make([]any, len(values))
-				for i, item := range values {
-					items[i] = e.parseValue(item)
-				}
-				parsed = items
+			items := make([]any, len(values))
+			for i, item := range values {
+				items[i] = e.parseValue(item)
 			}
+			parsed = items
+		} else {
+			parsed = e.parseValue(value)
 		}
 		configtree.MergePath(result, strings.Split(key, e.delimiter), parsed)
 	}

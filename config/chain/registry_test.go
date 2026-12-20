@@ -97,12 +97,12 @@ func TestParsePriority(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		got, err := parsePriority(tc.input, config.PriorityFile)
+		got, err := ParsePriority(tc.input, config.PriorityFile)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, got)
 	}
 
-	_, err := parsePriority("invalid", config.PriorityFile)
+	_, err := ParsePriority("invalid", config.PriorityFile)
 	require.Error(t, err)
 }
 

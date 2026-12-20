@@ -17,6 +17,7 @@ package config
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -279,4 +280,56 @@ func TestLookupAndSetPath(t *testing.T) {
 	before := root["app"]
 	SetPath(root, "noop")
 	require.Equal(t, before, root["app"])
+}
+
+func TestDecodeIsolatesDirectTypedContainers(t *testing.T) {
+	s := NewSnapshot(map[string]any{"map": map[string]string{"key": "original"}, "slice": []int{1}})
+	var m map[string]string
+	var list []int
+	require.NoError(t, s.Section("map").Decode(&m))
+	require.NoError(t, s.Section("slice").Decode(&list))
+	m["key"] = "mutated"
+	list[0] = 42
+	require.Equal(t, map[string]string{"key": "original"}, s.Section("map").Value())
+	require.Equal(t, []int{1}, s.Section("slice").Value())
+}
+
+type customText string
+
+func (s *customText) UnmarshalText(data []byte) error {
+	*s = customText("parsed:" + string(data))
+	return nil
+}
+
+func TestDecodeRecursiveHooksAndDefaults(t *testing.T) {
+	type node struct {
+		Timeout time.Duration
+		Label   customText
+		Retries int `default:"3"`
+		Child   *node
+	}
+	s := NewSnapshot(
+		map[string]any{
+			"timeout": "2s",
+			"label":   "root",
+			"child":   map[string]any{"label": "nested"},
+		},
+	)
+	var out node
+	require.NoError(t, s.Decode(&out))
+	require.Equal(t, 2*time.Second, out.Timeout)
+	require.Equal(t, 3, out.Retries)
+	require.Equal(t, customText("parsed:root"), out.Label)
+	require.Equal(t, customText("parsed:nested"), out.Child.Label)
+}
+
+func TestDecodePreservesCyclesInRawMap(t *testing.T) {
+	root := map[string]any{}
+	root["self"] = root
+	s := NewSnapshot(root)
+	var result map[string]any
+	require.NoError(t, s.Decode(&result))
+	result["key"] = true
+	require.Equal(t, true, result["self"].(map[string]any)["key"])
+	require.True(t, s.Section("key").Empty())
 }

@@ -6,21 +6,26 @@
 
 ## 核心模式
 
+把文件和环境变量放在同一批次。第二个源失败时，不会留下只包含文件的中间快照。以下代码位于接收 `ctx` 并返回 `error` 的函数内。
+
 ```go
 manager := config.NewManager()
+defer manager.Close()
 
-_ = manager.LoadLayer(
-    "app:file",
-    config.PriorityFile,
-    file.NewSource("config.yaml", false),
-)
-
-_ = manager.LoadLayer(
-    "app:env",
-    config.PriorityEnv,
-    env.NewSource([]string{"APP_"}, []string{"_"}),
-)
+err := manager.LoadBatch(ctx, func(batch *config.Batch) error {
+    if err := batch.LoadLayer("app:file", config.PriorityFile,
+        file.NewSource("config.yaml", false)); err != nil {
+        return err
+    }
+    return batch.LoadLayer("app:env", config.PriorityEnv,
+        env.NewSource([]string{"APP"}, nil))
+})
+if err != nil {
+    return err
+}
 ```
+
+同级文件可以分别提供 `app.server.host`、`app.server.port`。若两个文件都设置 `app.server.port`，默认拒绝加载。要恢复按首次插入顺序覆盖的行为，用 `config.NewManagerWithOptions(config.WithFileOverride(true))` 构造 Manager。使用 App 或 `chain.Loader.LoadFile` 时也可在主文件中设置 `yggdrasil.config.allow_file_override: true`。普通 `LoadLayer` 不读取该策略。
 
 ```go
 type AppConfig struct {
@@ -31,7 +36,9 @@ type AppConfig struct {
 }
 
 var cfg AppConfig
-_ = manager.Section("app").Decode(&cfg)
+if err := manager.Section("app").Decode(&cfg); err != nil {
+    return err
+}
 ```
 
 ## Watchable Overlay
@@ -39,11 +46,10 @@ _ = manager.Section("app").Decode(&cfg)
 如果 source 自己支持 watch，可以直接把它作为高优先级 layer：
 
 ```go
-_ = manager.LoadLayer(
-    "app:override",
-    config.PriorityOverride,
-    file.NewSource("override.yaml", true),
-)
+overlay := file.NewSource("override.yaml", true)
+if err := manager.LoadLayer("app:override", config.PriorityOverride, overlay); err != nil {
+    return errors.Join(err, overlay.Close())
+}
 ```
 
 然后再订阅 typed section：

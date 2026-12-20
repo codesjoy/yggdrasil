@@ -15,16 +15,12 @@
 package bootstrap
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/codesjoy/yggdrasil/v3/config/source"
-	"github.com/codesjoy/yggdrasil/v3/internal/settings"
-	"github.com/codesjoy/yggdrasil/v3/observability/logger"
-	"github.com/codesjoy/yggdrasil/v3/transport/gateway/rest"
+	"github.com/codesjoy/yggdrasil/v3/config"
 )
 
 func TestParseNamedFlagArg(t *testing.T) {
@@ -71,81 +67,16 @@ func TestParseNamedFlagArg(t *testing.T) {
 	})
 }
 
-func TestCloseConfigSourcesReverse(t *testing.T) {
-	t.Run("closes in reverse order", func(t *testing.T) {
-		var order []string
-		s1 := &trackingConfigSource{name: "s1", onClose: func() { order = append(order, "s1") }}
-		s2 := &trackingConfigSource{name: "s2", onClose: func() { order = append(order, "s2") }}
-		err := CloseConfigSourcesReverse([]source.Source{s1, s2})
-		require.NoError(t, err)
-		assert.Equal(t, []string{"s2", "s1"}, order)
-	})
-
-	t.Run("nil items skipped", func(t *testing.T) {
-		err := CloseConfigSourcesReverse([]source.Source{nil, nil})
-		require.NoError(t, err)
-	})
-
-	t.Run("close error joined", func(t *testing.T) {
-		s1 := &errorConfigSource{name: "s1"}
-		s2 := &errorConfigSource{name: "s2"}
-		err := CloseConfigSourcesReverse([]source.Source{s1, s2})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "s1")
-		assert.Contains(t, err.Error(), "s2")
-	})
-
-	t.Run("empty slice returns nil", func(t *testing.T) {
-		err := CloseConfigSourcesReverse(nil)
-		require.NoError(t, err)
-	})
+func TestCompileSnapshot(t *testing.T) {
+	resolved, err := CompileSnapshot(
+		config.NewSnapshot(map[string]any{"yggdrasil": map[string]any{"mode": "prod"}}),
+	)
+	require.NoError(t, err)
+	require.Equal(t, "prod", resolved.Mode)
+	_, err = CompileSnapshot(config.NewSnapshot(map[string]any{"yggdrasil": true}))
+	require.Error(t, err)
+	_, err = CompileSnapshot(
+		config.NewSnapshot(map[string]any{"yggdrasil": map[string]any{"server": true}}),
+	)
+	require.Error(t, err)
 }
-
-func TestNeedsDefaultStartupSettings(t *testing.T) {
-	t.Run("all empty returns true", func(t *testing.T) {
-		assert.True(t, NeedsDefaultStartupSettings(settings.Resolved{}))
-	})
-
-	t.Run("non-empty logging handlers returns false", func(t *testing.T) {
-		resolved := settings.Resolved{}
-		resolved.Logging.Handlers = map[string]logger.HandlerSpec{"default": {}}
-		assert.False(t, NeedsDefaultStartupSettings(resolved))
-	})
-
-	t.Run("non-empty registry type returns false", func(t *testing.T) {
-		resolved := settings.Resolved{}
-		resolved.Discovery.Registry.Type = "multi_registry"
-		assert.False(t, NeedsDefaultStartupSettings(resolved))
-	})
-
-	t.Run("non-empty transports returns false", func(t *testing.T) {
-		resolved := settings.Resolved{}
-		resolved.Server.Transports = []string{"grpc"}
-		assert.False(t, NeedsDefaultStartupSettings(resolved))
-	})
-
-	t.Run("non-nil rest returns false", func(t *testing.T) {
-		resolved := settings.Resolved{}
-		resolved.Transports.Rest = &rest.Config{}
-		assert.False(t, NeedsDefaultStartupSettings(resolved))
-	})
-}
-
-type trackingConfigSource struct {
-	name    string
-	onClose func()
-}
-
-func (t *trackingConfigSource) Kind() string               { return "tracking" }
-func (t *trackingConfigSource) Name() string               { return t.name }
-func (t *trackingConfigSource) Read() (source.Data, error) { return nil, nil }
-func (t *trackingConfigSource) Close() error               { t.onClose(); return nil }
-
-type errorConfigSource struct {
-	name string
-}
-
-func (e *errorConfigSource) Kind() string               { return "error" }
-func (e *errorConfigSource) Name() string               { return e.name }
-func (e *errorConfigSource) Read() (source.Data, error) { return nil, nil }
-func (e *errorConfigSource) Close() error               { return errors.New("close failed") }

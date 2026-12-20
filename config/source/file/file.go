@@ -20,8 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -53,16 +51,17 @@ type file struct {
 }
 
 func (f *file) Read() (source.Data, error) {
-	fh, err := os.Open(f.path)
+	if f.parser == nil {
+		return nil, errors.New("config file parser is nil")
+	}
+	b, err := os.ReadFile(f.path)
 	if err != nil {
 		return nil, err
 	}
-	defer fh.Close() //nolint:errcheck
-	b, err := io.ReadAll(fh)
-	if err != nil {
-		return nil, err
+	if !bytes.Contains(b, []byte("${")) {
+		return source.NewBytesData(b, f.parser), nil
 	}
-	if bytes.Contains(b, []byte("${")) && isStructuredTextParser(f.parser) {
+	if isStructuredTextParser(f.parser) {
 		var parsed map[string]any
 		if err := f.parser(b, &parsed); err != nil {
 			return nil, err
@@ -140,13 +139,12 @@ func (f *file) Watch() (<-chan source.Data, error) {
 	xgo.Go(func() {
 		defer close(change)
 		for {
-			chg, err := f.watch()
+			chg, err := f.watch(change)
 			if err != nil {
 				if errors.Is(err, errSourceClosed) {
 					return
 				}
-				slog.Error("fault to watch file", slog.Any("error", err))
-				continue
+				chg = watchError{err: err}
 			}
 			if chg == nil {
 				return
@@ -161,7 +159,7 @@ func (f *file) Watch() (<-chan source.Data, error) {
 	return change, nil
 }
 
-func (f *file) watch() (source.Data, error) {
+func (f *file) watch(change chan<- source.Data) (source.Data, error) {
 	f.mu.Lock()
 	if f.stopped {
 		f.mu.Unlock()
@@ -187,37 +185,9 @@ func (f *file) watch() (source.Data, error) {
 				continue
 			}
 			if event.Op&(fsnotify.Rename|fsnotify.Remove) != 0 {
-				func() {
-					bo := backoff.Exponential{Config: backoff.Config{
-						BaseDelay:  time.Second,
-						Multiplier: 1.6,
-						Jitter:     0.2,
-						MaxDelay:   time.Second * 30,
-					}}
-					retries := 0
-					t := time.NewTimer(time.Millisecond)
-					defer t.Stop()
-					for {
-						select {
-						case <-f.exit:
-							return
-						case <-t.C:
-							_, err := os.Stat(f.path)
-							if err == nil || !errors.Is(err, os.ErrNotExist) {
-								if err = fw.Add(f.path); err == nil {
-									return
-								}
-							}
-							slog.Error("add watch", slog.Any("error", err))
-							retries++
-							t.Reset(bo.Backoff(retries))
-						}
-					}
-				}()
-			}
-			_, err := os.Stat(f.path)
-			if err != nil {
-				return nil, err
+				if err := f.reattach(fw, change); err != nil {
+					return nil, err
+				}
 			}
 			return f.Read()
 		case err, ok := <-fw.Errors:
@@ -228,6 +198,39 @@ func (f *file) watch() (source.Data, error) {
 		case <-f.exit:
 			return nil, errSourceClosed
 		}
+	}
+}
+
+// Report I/O and interpolation failures through the same channel as parse errors.
+type watchError struct{ err error }
+
+func (watchError) Bytes() []byte         { return nil }
+func (w watchError) Unmarshal(any) error { return w.err }
+
+func (f *file) reattach(fw *fsnotify.Watcher, change chan<- source.Data) error {
+	retry := backoff.Exponential{Config: backoff.Config{
+		BaseDelay: 100 * time.Millisecond, Multiplier: 1.6, Jitter: 0.2, MaxDelay: 5 * time.Second,
+	}}
+	timer := time.NewTimer(time.Millisecond)
+	defer timer.Stop()
+	for attempt := 0; ; attempt++ {
+		select {
+		case <-f.exit:
+			return errSourceClosed
+		case <-timer.C:
+		}
+		err := fw.Add(f.path)
+		if err == nil {
+			return nil
+		}
+		if attempt == 0 && change != nil {
+			select {
+			case change <- watchError{err: err}:
+			case <-f.exit:
+				return errSourceClosed
+			}
+		}
+		timer.Reset(retry.Backoff(attempt))
 	}
 }
 

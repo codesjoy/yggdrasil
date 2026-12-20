@@ -38,7 +38,7 @@ type SourceSpec struct {
 	Config   map[string]any `mapstructure:"config"   json:"config"`
 }
 
-// Settings is the config section shape under yggdrasil.config.
+// Settings holds the declarative sources under yggdrasil.config.
 type Settings struct {
 	Sources []SourceSpec `mapstructure:"sources"`
 }
@@ -116,10 +116,6 @@ func (r *Registry) BuildWithContext(
 	return builder(ctx, spec)
 }
 
-func parsePriority(text string, fallback config.Priority) (config.Priority, error) {
-	return ParsePriority(text, fallback)
-}
-
 // ParsePriority resolves a config source priority name.
 func ParsePriority(text string, fallback config.Priority) (config.Priority, error) {
 	switch strings.ToLower(strings.TrimSpace(text)) {
@@ -156,7 +152,7 @@ func buildFileSource(spec SourceSpec) (source.Source, config.Priority, error) {
 	if strings.TrimSpace(cfg.Path) == "" {
 		return nil, 0, errors.New("config file source path is required")
 	}
-	priority, err := parsePriority(spec.Priority, config.PriorityFile)
+	priority, err := ParsePriority(spec.Priority, config.PriorityFile)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -185,7 +181,7 @@ func buildEnvSource(spec SourceSpec) (source.Source, config.Priority, error) {
 	if err := mapstructure.Decode(spec.Config, &cfg); err != nil {
 		return nil, 0, err
 	}
-	priority, err := parsePriority(spec.Priority, config.PriorityEnv)
+	priority, err := ParsePriority(spec.Priority, config.PriorityEnv)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -214,7 +210,7 @@ func buildFlagSource(spec SourceSpec) (source.Source, config.Priority, error) {
 	if err := mapstructure.Decode(spec.Config, &cfg); err != nil {
 		return nil, 0, err
 	}
-	priority, err := parsePriority(spec.Priority, config.PriorityFlag)
+	priority, err := ParsePriority(spec.Priority, config.PriorityFlag)
 	if err != nil {
 		return nil, 0, err
 	}

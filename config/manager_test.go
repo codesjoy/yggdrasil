@@ -629,9 +629,8 @@ func BenchmarkManagerPublishLayeredConfig(b *testing.B) {
 			high.data = highA
 		}
 		manager.layers["layer-4"] = high
-		manager.layersDirty = true
-		manager.publishSnapshotLocked()
-		benchmarkManagerSnapshotSink = manager.snapshot.Load().(Snapshot)
+		manager.publishSnapshotLocked(manager.mergedSnapshot(), false)
+		benchmarkManagerSnapshotSink = manager.Snapshot()
 		manager.mu.Unlock()
 	}
 }

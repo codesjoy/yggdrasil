@@ -15,16 +15,11 @@
 package bootstrap
 
 import (
-	"errors"
 	"flag"
-	"fmt"
-	"log/slog"
 	"os"
 	"strings"
 
 	"github.com/codesjoy/yggdrasil/v3/config"
-	configchain "github.com/codesjoy/yggdrasil/v3/config/chain"
-	"github.com/codesjoy/yggdrasil/v3/config/source"
 	"github.com/codesjoy/yggdrasil/v3/internal/settings"
 )
 
@@ -83,165 +78,14 @@ func ParseNamedFlagArg(args []string, name string) (string, bool) {
 	return "", false
 }
 
-// LoadConfigFile loads the file-backed config chain and returns owned sources.
-func LoadConfigFile(
-	manager *config.Manager,
-	path string,
-	explicit bool,
-	registry *configchain.Registry,
-) ([]source.Source, bool, error) {
-	return LoadConfigFileWithLogger(manager, path, explicit, registry, slog.Default())
-}
-
-// LoadConfigFileWithLogger loads the file-backed config chain with an explicit logger.
-func LoadConfigFileWithLogger(
-	manager *config.Manager,
-	path string,
-	explicit bool,
-	registry *configchain.Registry,
-	logger *slog.Logger,
-) ([]source.Source, bool, error) {
-	if logger == nil {
-		logger = slog.Default()
-	}
-	path = strings.TrimSpace(path)
-	if path == "" {
-		if explicit {
-			return nil, false, fmt.Errorf(
-				"config path is empty; use --%s=/path/to/config.yaml",
-				ConfigFlagName,
-			)
-		}
-		path = DefaultConfigPath
-	}
-	if manager == nil {
-		return nil, false, errors.New("config manager is nil")
-	}
-
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if explicit {
-				return nil, false, fmt.Errorf(
-					"config file %q not found; use --%s=/path/to/config.yaml",
-					path,
-					ConfigFlagName,
-				)
-			}
-			logger.Warn(
-				"config file not found, fallback to default startup; use --yggdrasil-config to set config path",
-				slog.String("path", path),
-			)
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("stat config file %q: %w", path, err)
-	}
-	loader := configchain.NewLoader(registry)
-	sources, loaded, err := loader.LoadFile(manager, path, explicit)
-	if err != nil {
-		return nil, false, err
-	}
-	return sources, loaded, nil
-}
-
-// LoadConfigLayer loads one explicit config layer into the manager.
-func LoadConfigLayer(
-	manager *config.Manager,
-	name string,
-	priority config.Priority,
-	item source.Source,
-	scope string,
-	index int,
-) error {
-	if item == nil {
-		return nil
-	}
-	if manager == nil {
-		return errors.New("config manager is nil")
-	}
-	if strings.TrimSpace(name) == "" {
-		name = fmt.Sprintf("%s:%d", scope, index)
-	}
-	if err := manager.LoadLayer(name, priority, item); err != nil {
-		return fmt.Errorf("%s config source[%d]: %w", scope, index, err)
-	}
-	return nil
-}
-
-// CloseConfigSourcesReverse closes config sources in reverse registration order.
-func CloseConfigSourcesReverse(sources []source.Source) error {
-	var multiErr error
-	for i := len(sources) - 1; i >= 0; i-- {
-		item := sources[i]
-		if item == nil {
-			continue
-		}
-		if err := item.Close(); err != nil {
-			multiErr = errors.Join(
-				multiErr,
-				fmt.Errorf(
-					"close config source kind=%q name=%q: %w",
-					item.Kind(),
-					item.Name(),
-					err,
-				),
-			)
-		}
-	}
-	return multiErr
-}
-
-// RefreshResolvedSettings compiles the current manager snapshot into resolved settings.
-func RefreshResolvedSettings(manager *config.Manager) (settings.Resolved, error) {
-	if manager == nil {
-		return settings.Resolved{}, errors.New("config manager is nil")
-	}
-	if err := settings.ValidateV3RootShape(manager.Snapshot().Map()); err != nil {
+// CompileSnapshot validates and compiles exactly one immutable startup candidate.
+func CompileSnapshot(snapshot config.Snapshot) (settings.Resolved, error) {
+	if err := settings.ValidateV3RootShape(snapshot.Map()); err != nil {
 		return settings.Resolved{}, err
 	}
-	catalog := settings.NewCatalog(manager)
-	root, err := catalog.Root().Current()
-	if err != nil {
+	var root settings.Root
+	if err := snapshot.Decode(&root); err != nil {
 		return settings.Resolved{}, err
 	}
 	return settings.Compile(root)
-}
-
-// ResolveStartupSettings returns the resolved startup settings using the provided manager when needed.
-func ResolveStartupSettings(
-	resolved settings.Resolved,
-	mgr *config.Manager,
-) (settings.Resolved, error) {
-	if !NeedsDefaultStartupSettings(resolved) {
-		return resolved, nil
-	}
-	if mgr == nil {
-		return settings.Resolved{}, errors.New("config manager is nil")
-	}
-	root, err := settings.NewCatalog(mgr).Root().Current()
-	if err != nil {
-		return settings.Resolved{}, err
-	}
-	return settings.Compile(root)
-}
-
-// NeedsDefaultStartupSettings reports whether startup defaults still need to be resolved from config.
-func NeedsDefaultStartupSettings(resolved settings.Resolved) bool {
-	return resolved.Logging.Handlers == nil &&
-		resolved.Discovery.Registry.Type == "" &&
-		len(resolved.Server.Transports) == 0 &&
-		resolved.Transports.Rest == nil
-}
-
-// ValidateStartupResolved validates already resolved startup settings.
-func ValidateStartupResolved(resolved settings.Resolved) error {
-	return ValidateStartupResolvedWithLogger(resolved, slog.Default())
-}
-
-// ValidateStartupResolvedWithLogger validates startup settings with an explicit logger.
-func ValidateStartupResolvedWithLogger(
-	resolved settings.Resolved,
-	logger *slog.Logger,
-) error {
-	_ = logger
-	return settings.Validate(resolved)
 }

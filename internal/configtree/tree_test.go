@@ -98,3 +98,44 @@ func BenchmarkNormalizeValue(b *testing.B) {
 		})
 	}
 }
+
+func TestNormalizeSnapshotPreservesTypedContainersAndAliases(t *testing.T) {
+	type node struct {
+		Hidden  []map[any]any
+		Also    [1]map[string]string
+		private []*node
+	}
+	root := &node{
+		Hidden: []map[any]any{{1: []string{"safe"}}},
+		Also:   [1]map[string]string{{"k": "v"}},
+	}
+	root.private = []*node{root}
+	value, typed := NormalizeSnapshot(map[string]any{"left": root, "right": root})
+	require.True(t, typed)
+	result := value.(map[string]any)
+	left := result["left"].(*node)
+	require.NotSame(t, root, left)
+	require.Same(t, left, left.private[0])
+	require.Same(t, left, result["right"])
+	left.Hidden[0][1].([]string)[0] = "modified"
+	left.Also[0]["k"] = "modified"
+	require.Equal(t, "safe", root.Hidden[0][1].([]string)[0])
+	require.Equal(t, "v", root.Also[0]["k"])
+}
+
+func TestNormalizeSnapshotDynamicMapsAndNil(t *testing.T) {
+	data := map[any]any{
+		1:       map[any]any{2: nil},
+		"other": []any{(*string)(nil), []string(nil), map[string]any(nil)},
+	}
+	out, typed := NormalizeSnapshot(data)
+	require.False(t, typed)
+	require.Equal(
+		t,
+		map[string]any{
+			"1":     map[string]any{"2": nil},
+			"other": []any{(*string)(nil), []string(nil), map[string]any(nil)},
+		},
+		out,
+	)
+}
