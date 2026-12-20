@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -499,14 +500,92 @@ func TestConfigWatchInvalidPayloadEntersDiagnostics(t *testing.T) {
 	app.state = lifecycleStateRunning
 	app.installConfigWatchLocked()
 	app.mu.Unlock()
+	app.watchMu.Lock()
+	stableGeneration := app.configGeneration
+	app.watchMu.Unlock()
 
+	stable := app.opts.configManager.Snapshot().Bytes()
 	changes <- source.NewBytesData([]byte(`not-json`), json.Unmarshal)
 	require.Eventually(t, func() bool {
 		diag := app.assemblyDiagnostics()
-		return diag.LastErrorStage == "reload" &&
-			diag.LastError != nil &&
+		failure, exists := diag.SourceWatchFailures["watchable"]
+		return exists && failure.State == config.SourceWatchFailed &&
+			diag.LastErrorStage == "reload" && diag.LastError != nil &&
 			strings.Contains(diag.LastError.Message, "config watch")
 	}, 2*time.Second, 10*time.Millisecond)
+
+	changes <- source.NewMapData(cfgSource.data)
+	require.Eventually(t, func() bool {
+		return len(app.assemblyDiagnostics().SourceWatchFailures) == 0
+	}, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, stable, app.opts.configManager.Snapshot().Bytes())
+	app.watchMu.Lock()
+	defer app.watchMu.Unlock()
+	require.Equal(t, stableGeneration, app.configGeneration)
+}
+
+func TestSourceWatchDiagnosticsIndependentOfReload(t *testing.T) {
+	first := &watchableAppConfigSource{
+		mockConfigSource: &mockConfigSource{name: "first", data: minimalV3Config("grpc")},
+		changes:          make(chan source.Data, 1),
+	}
+	second := &watchableAppConfigSource{
+		mockConfigSource: &mockConfigSource{name: "second", data: map[string]any{}},
+		changes:          make(chan source.Data, 1),
+	}
+	app := newInitializedApp(t, "config-watch-independent",
+		WithConfigSource("first", config.PriorityRemote, first),
+		WithConfigSource("second", config.PriorityRemote, second),
+	)
+	t.Cleanup(func() { _ = app.Stop(context.Background()) })
+	app.mu.Lock()
+	app.state = lifecycleStateRunning
+	app.mu.Unlock()
+	manager := app.opts.configManager
+	waitForFailures := func(count int) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			return len(manager.SourceWatchFailures()) == count
+		}, 2*time.Second, 10*time.Millisecond)
+	}
+	cause := errors.New("raw parser details must remain private")
+	bad := source.NewBytesData([]byte("invalid"), func([]byte, any) error { return cause })
+	first.changes <- bad
+	waitForFailures(1)
+	second.changes <- bad
+	waitForFailures(2)
+	diag := app.assemblyDiagnostics()
+	require.ErrorIs(t, diag.Errors.Reload, cause)
+	require.Equal(t, "config:second", diag.Errors.Reload.Context["target"])
+	encoded, err := json.Marshal(diag)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), cause.Error())
+
+	load := func(data map[string]any) {
+		t.Helper()
+		require.NoError(t, manager.LoadLayer("reload-input", config.PriorityOverride,
+			memory.NewSource("reload-input", data)))
+	}
+	load(map[string]any{"yggdrasil": false})
+	reloadErr := app.Reload(t.Context())
+	require.Error(t, reloadErr)
+	second.changes <- source.NewMapData(second.data)
+	waitForFailures(1)
+	diag = app.assemblyDiagnostics()
+	require.Contains(t, diag.SourceWatchFailures, "first")
+	require.EqualError(t, diag.Errors.Reload, reloadErr.Error())
+	require.EqualError(t, diag.LastError, reloadErr.Error())
+
+	load(map[string]any{})
+	require.NoError(t, app.Reload(t.Context()))
+	diag = app.assemblyDiagnostics()
+	require.Contains(t, diag.SourceWatchFailures, "first")
+	require.ErrorIs(t, diag.Errors.Reload, cause)
+	first.changes <- source.NewMapData(first.data)
+	waitForFailures(0)
+	diag = app.assemblyDiagnostics()
+	require.Nil(t, diag.Errors.Reload)
+	require.Nil(t, diag.LastError)
 }
 
 func TestValidateStartup_DoesNotFailForRuntimeResolvedBindings(t *testing.T) {

@@ -102,9 +102,12 @@ task check:strict     # check + race tests, examples included
 task doctor           # toolchain, pinned tools, git hooks
 ```
 
-A change must pass `task check` before handoff. Add `task check:strict` when the
-change touches the runtime hot path or concurrency. Focus a single module with
-`task test MODULES=cmd/protoc-gen-yggdrasil-rpc`. `task --list` shows every target.
+During implementation, run focused checks for the affected packages or modules.
+Do not run a full gate after each edit. Before handoff, choose one gate: run
+`task check:strict` for runtime hot path or concurrency changes, otherwise
+`task check` for code changes. `task check:strict` already includes `task check`;
+do not run both for the same handoff. Documentation-only changes do not require
+Go gates. See the engineering standard §8.4 for details.
 
 ## Change Workflow
 
@@ -115,7 +118,7 @@ change touches the runtime hot path or concurrency. Focus a single module with
 3. Make the smallest coherent change, reusing existing interfaces.
 4. Add regression coverage at the narrowest useful layer.
 5. Regenerate only when a generator input changed.
-6. Run the verification proportional to the risk.
+6. Run focused checks during development, then the applicable handoff gate.
 7. Review the diff for scope creep and for files that should not be committed.
 8. Summarize with file references and the exact commands that were run.
 

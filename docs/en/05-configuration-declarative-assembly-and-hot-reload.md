@@ -288,9 +288,24 @@ change arrives while a reload is building its plan, the worker reads the
 manager's latest snapshot and keeps the newer generation pending.
 
 `Manager.WatchWithError` reports source read, decode and file conflict failures without changing the
-last successful snapshot. The App converts those errors into reload
-diagnostics. An App-created manager is closed by the App; an injected manager
-remains caller-owned, while the App still closes sources and watchers it loaded.
+last successful snapshot. `Manager.WatchSourceEvents` reports `failed`, `recovered` and `stopped`
+health transitions separately from snapshot changes, and `SourceWatchFailures` returns current
+unresolved failures by layer. A valid update clears that layer's failure even when its content is
+identical; no snapshot callback or App reload is generated for that recovery. Unexpected watch
+stream closure is terminal and reported with `config.ErrSourceWatchStopped`; normal source
+replacement and shutdown are silent. The App diagnostics expose unresolved failures under
+`assembly.source_watch_failures`, without placing parse input or source errors in the HTTP response.
+`errors.reload` and `last_error` only fall back to the most recent source failure when their
+corresponding App error is absent. A successful reload does not clear unresolved source failures.
+
+File sources watch the logical path's parent directory so atomic replacement, deletion and
+recreation remain observable. Watch must be enabled for the source; the main startup file is not
+watched automatically. Kubernetes projected volumes are detected through their `..data`
+symlink, watched at the projection root, and checked every two seconds as a fallback for missed
+filesystem events. `..data_tmp` and version-directory creation are ignored until `..data` switches.
+This does not make Kubernetes `subPath` mounts updateable. An App-created manager is closed by the
+App; an injected manager remains caller-owned, while the App still closes sources and watchers it
+loaded.
 
 ## 9. Restart-Required Classification
 

@@ -58,12 +58,14 @@ var (
 type Manager struct {
 	mu sync.Mutex
 	layerSet
-	version     uint64
-	closed      atomic.Bool
-	watchers    []watcher
-	nextWatchID uint64
-	watchWG     sync.WaitGroup
-	snapshot    atomic.Pointer[Snapshot]
+	version        uint64
+	closed         atomic.Bool
+	watchers       []watcher
+	nextWatchID    uint64
+	watchWG        sync.WaitGroup
+	snapshot       atomic.Pointer[Snapshot]
+	sourceWatchers []sourceWatcher
+	sourceFailures map[string]SourceWatchEvent
 }
 
 // ManagerOption configures an independent manager before its first load.
@@ -134,6 +136,7 @@ func (m *Manager) LoadLayer(name string, priority Priority, src source.Source) e
 	}
 	prev := m.layers[name]
 	next = m.put(next)
+	delete(m.sourceFailures, name)
 	m.version++
 	var notify []notification
 	samePriority := prev.name != "" && prev.priority == priority
@@ -234,6 +237,8 @@ func (m *Manager) Close() error {
 	m.layers = nil
 	m.order = nil
 	m.watchers = nil
+	m.sourceWatchers = nil
+	m.sourceFailures = nil
 	m.mu.Unlock()
 	var err error
 	for i := len(order) - 1; i >= 0; i-- {

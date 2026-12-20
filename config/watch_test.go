@@ -16,6 +16,7 @@ package config
 
 import (
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,6 +103,13 @@ func TestWatchRejectsConflictsAndRecovers(t *testing.T) {
 	)
 	failed := make(chan error, 1)
 	m.WatchWithError(nil, func(Snapshot) {}, func(err error) { failed <- err })
+	recovered := make(chan SourceWatchEvent, 1)
+	m.WatchSourceEvents(func(event SourceWatchEvent) {
+		if event.State == SourceWatchRecovered {
+			recovered <- event
+		}
+	})
+	stable := m.snapshot.Load()
 	changes <- source.NewMapData(map[string]any{"reserved": false})
 	select {
 	case err := <-failed:
@@ -110,6 +118,147 @@ func TestWatchRejectsConflictsAndRecovers(t *testing.T) {
 		t.Fatal("missing conflict diagnostic")
 	}
 	require.Equal(t, 1, m.Section("value").Value())
+	require.Equal(t, SourceWatchFailed, m.SourceWatchFailures()["live"].State)
+	changes <- source.NewMapData(map[string]any{"value": 1})
+	select {
+	case event := <-recovered:
+		require.Equal(t, "live", event.Layer)
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing conflict recovery for unchanged content")
+	}
+	require.Same(t, stable, m.snapshot.Load())
 	changes <- source.NewMapData(map[string]any{})
 	waitFor(t, func() bool { return m.Section("value").Value() == 0 })
+}
+
+func TestSourceWatchFailureAndSameValueRecovery(t *testing.T) {
+	manager := NewManager()
+	defer func() { require.NoError(t, manager.Close()) }()
+	changes := make(chan source.Data, 2)
+	sourceLayer := &watchableTestSource{
+		testSource: fileLayer(map[string]any{"value": true}), watchCh: changes,
+	}
+	require.NoError(t, manager.LoadLayer("live", PriorityRemote, sourceLayer))
+	transitions := make(chan SourceWatchEvent, 4)
+	manager.WatchSourceEvents(func(event SourceWatchEvent) { transitions <- event })
+	var snapshots atomic.Int32
+	manager.Watch([]string{"value"}, func(Snapshot) { snapshots.Add(1) })
+	stable := manager.snapshot.Load()
+
+	changes <- source.NewBytesData([]byte("invalid"), json.Unmarshal)
+	select {
+	case event := <-transitions:
+		require.Equal(t, SourceWatchFailed, event.State)
+		require.Equal(t, "live", event.Layer)
+		require.Error(t, event.Err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("watch failure was not reported")
+	}
+	require.Contains(t, manager.SourceWatchFailures(), "live")
+	changes <- source.NewBytesData([]byte("still invalid"), json.Unmarshal)
+	select {
+	case event := <-transitions:
+		t.Fatalf("repeated failure emitted another transition: %#v", event)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	changes <- source.NewMapData(map[string]any{"value": true})
+	select {
+	case event := <-transitions:
+		require.Equal(t, SourceWatchRecovered, event.State)
+		require.Nil(t, event.Err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("same-value recovery was not reported")
+	}
+	require.Empty(t, manager.SourceWatchFailures())
+	require.Same(t, stable, manager.snapshot.Load())
+	require.EqualValues(t, 1, snapshots.Load())
+}
+
+func TestUnexpectedWatchCloseIsReported(t *testing.T) {
+	manager := NewManager()
+	changes := make(chan source.Data)
+	sourceLayer := &watchableTestSource{
+		testSource: fileLayer(map[string]any{"value": true}), watchCh: changes,
+	}
+	require.NoError(t, manager.LoadLayer("live", PriorityRemote, sourceLayer))
+	events := make(chan SourceWatchEvent, 1)
+	manager.WatchSourceEvents(func(event SourceWatchEvent) { events <- event })
+	errorsSeen := make(chan error, 1)
+	manager.WatchWithError(nil, func(Snapshot) {}, func(err error) { errorsSeen <- err })
+	close(changes)
+	select {
+	case event := <-events:
+		require.Equal(t, SourceWatchStopped, event.State)
+		require.ErrorIs(t, event.Err, ErrSourceWatchStopped)
+	case <-time.After(2 * time.Second):
+		t.Fatal("unexpected stream close was not reported")
+	}
+	select {
+	case err := <-errorsSeen:
+		require.ErrorIs(t, err, ErrSourceWatchStopped)
+	case <-time.After(2 * time.Second):
+		t.Fatal("WatchWithError did not receive termination")
+	}
+	require.NoError(t, manager.Close())
+}
+
+func TestSourceWatchCallbackCanCloseManager(t *testing.T) {
+	manager := NewManager()
+	changes := make(chan source.Data)
+	require.NoError(t, manager.LoadLayer("live", PriorityFile, &watchableTestSource{
+		testSource: fileLayer(map[string]any{"value": true}), watchCh: changes,
+	}))
+	done := make(chan error, 1)
+	manager.WatchSourceEvents(func(SourceWatchEvent) { done <- manager.Close() })
+	close(changes)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("closing the manager from a health callback blocked")
+	}
+}
+
+func TestSourceWatchRetirementClearsHealth(t *testing.T) {
+	for _, action := range []string{"replace", "release", "close"} {
+		t.Run(action, func(t *testing.T) {
+			manager := NewManager()
+			t.Cleanup(func() { require.NoError(t, manager.Close()) })
+			changes := make(chan source.Data, 1)
+			events := make(chan SourceWatchEvent, 2)
+			manager.WatchSourceEvents(func(event SourceWatchEvent) { events <- event })
+			var batch *Batch
+			require.NoError(t, manager.LoadBatch(t.Context(), func(b *Batch) error {
+				batch = b
+				return b.LoadLayer("live", PriorityFile, &watchableTestSource{
+					testSource: fileLayer(map[string]any{"value": true}), watchCh: changes,
+				})
+			}))
+			changes <- source.NewBytesData([]byte("invalid"), json.Unmarshal)
+			select {
+			case event := <-events:
+				require.Equal(t, SourceWatchFailed, event.State)
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing source failure")
+			}
+
+			switch action {
+			case "replace":
+				require.NoError(t, manager.LoadLayer("live", PriorityFile,
+					fileLayer(map[string]any{"value": true})))
+			case "release":
+				require.NoError(t, batch.ReleaseSources())
+			case "close":
+				require.NoError(t, manager.Close())
+			}
+			close(changes)
+			require.Empty(t, manager.SourceWatchFailures())
+			select {
+			case event := <-events:
+				t.Fatalf("retirement emitted a health event: %#v", event)
+			case <-time.After(30 * time.Millisecond):
+			}
+		})
+	}
 }

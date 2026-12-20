@@ -222,6 +222,7 @@ type assemblyDiagnostics struct {
 	LastSpecDiff          *yassembly.SpecDiff                     `json:"last_spec_diff,omitempty"`
 	LastError             *yassembly.Error                        `json:"last_error,omitempty"`
 	LastErrorStage        string                                  `json:"last_error_stage,omitempty"`
+	SourceWatchFailures   map[string]sourceWatchFailureDiag       `json:"source_watch_failures,omitempty"`
 	Errors                assemblyStageErrors                     `json:"errors"`
 }
 
@@ -251,6 +252,7 @@ func (a *App) assemblyDiagnostics() assemblyDiagnostics {
 		BusinessInputPaths:    append([]string(nil), expectedPlan.BusinessInputPaths...),
 		BundleDiagnostics:     append([]BundleDiag(nil), a.bundleDiagnostics...),
 	}
+	a.addSourceWatchDiagnosticsLocked(&diag)
 	if expectedPlan.Spec != nil {
 		diag.Mode = expectedPlan.Spec.Mode
 		for _, mod := range expectedPlan.Spec.Modules {

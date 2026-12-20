@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	internalbootstrap "github.com/codesjoy/yggdrasil/v3/app/internal/bootstrap"
 	internallifecycle "github.com/codesjoy/yggdrasil/v3/app/internal/lifecycle"
@@ -236,4 +237,51 @@ func (a *App) resolveIdentityLocked(resolved settings.Resolved) (internalidentit
 		return internalidentity.Identity{}, errors.New("app name is required")
 	}
 	return internalidentity.FromInstanceConfig(a.name, resolved.Admin.Application), nil
+}
+
+type sourceWatchFailureDiag struct {
+	State config.SourceWatchState `json:"state"`
+	Time  time.Time               `json:"time"`
+	Error *yassembly.Error        `json:"error"`
+}
+
+// Watch failures are a diagnostic overlay, never records in the reload error slot.
+func (a *App) addSourceWatchDiagnosticsLocked(diag *assemblyDiagnostics) {
+	if a.opts == nil || a.opts.configManager == nil {
+		return
+	}
+	failures := a.opts.configManager.SourceWatchFailures()
+	var latest config.SourceWatchEvent
+	var latestError *yassembly.Error
+	for name, failure := range failures {
+		reason := "source update failed"
+		fix := "correct the source and wait for a valid update"
+		if errors.Is(failure.Err, config.ErrSourceWatchStopped) {
+			reason = "source watch stopped unexpectedly"
+			fix = "replace the source or restart the application"
+		}
+		structured := yassembly.NewError(
+			yassembly.ErrRuntimeReconcileFailed, "reload", "config watch: "+reason,
+			failure.Err, map[string]string{
+				"target": "config:" + name, "reason": reason, "fix": fix,
+			},
+		)
+		if diag.SourceWatchFailures == nil {
+			diag.SourceWatchFailures = make(map[string]sourceWatchFailureDiag, len(failures))
+		}
+		diag.SourceWatchFailures[name] = sourceWatchFailureDiag{
+			State: failure.State, Time: failure.Time, Error: structured,
+		}
+		if latestError == nil || failure.Time.After(latest.Time) ||
+			failure.Time.Equal(latest.Time) && name > latest.Layer {
+			latest, latestError = failure, structured
+		}
+	}
+	if diag.Errors.Reload == nil {
+		diag.Errors.Reload = latestError
+	}
+	if diag.LastError == nil && latestError != nil {
+		diag.LastError = latestError
+		diag.LastErrorStage = "reload"
+	}
 }

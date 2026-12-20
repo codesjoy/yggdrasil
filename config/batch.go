@@ -224,6 +224,7 @@ func (m *Manager) commitBatch(ctx context.Context, b *Batch, version uint64) err
 		if old, ok := m.layers[item.name]; ok {
 			retired = append(retired, old)
 		}
+		delete(m.sourceFailures, item.name)
 		installed = append(installed, item)
 		b.owned = append(b.owned, layerRef{name: item.name, id: item.watchID})
 	}
@@ -263,6 +264,7 @@ func (b *Batch) ReleaseSources() error {
 			continue
 		}
 		retired = append(retired, item)
+		delete(m.sourceFailures, ref.name)
 		item.src = nil
 		item.stop = nil
 		item.changes = nil

@@ -91,7 +91,7 @@ func (m *Manager) Watch(path []string, fn func(Snapshot)) func() {
 	return m.watch(path, fn)
 }
 
-// WatchWithError subscribes to changes and reports source decode errors.
+// WatchWithError subscribes to changes and reports source update and watch errors.
 // The success callback is invoked once immediately with the current snapshot.
 func (m *Manager) WatchWithError(
 	path []string,
@@ -119,6 +119,8 @@ func (m *Manager) watchLayer(
 			return
 		case payload, ok := <-changes:
 			if !ok {
+				m.reportSourceState(name, id, SourceWatchStopped,
+					fmt.Errorf("config layer %q: %w", name, ErrSourceWatchStopped))
 				return
 			}
 			m.mu.Lock()
@@ -138,8 +140,11 @@ func (m *Manager) watchLayer(
 			// Never wait for the callback that called Close.
 			m.watchWG.Done()
 			if err != nil {
-				m.dispatchWatchError(name, id, err)
+				m.reportSourceState(name, id, SourceWatchFailed, err)
 			} else {
+				m.reportSourceState(name, id, SourceWatchRecovered, nil)
+				// Once committed, a snapshot notification belongs to the Manager,
+				// even if an identical layer replaces its source before dispatch.
 				m.dispatch(notify)
 			}
 		}
@@ -162,13 +167,17 @@ func (m *Manager) updateLayer(
 		return nil, nil
 	}
 	next := m.layers[name]
-	if equalLayerData(next.data, data) {
+	unchanged := equalLayerData(next.data, data)
+	if unchanged && m.sourceFailures[name].State != SourceWatchFailed {
 		return nil, nil
 	}
 	next.data = data
 	next.typed = typed
 	if err := m.checkFile(next, "Reload"); err != nil {
 		return nil, err
+	}
+	if unchanged {
+		return nil, nil
 	}
 	m.layers[name] = next
 	m.version++
@@ -234,7 +243,7 @@ func (m *Manager) dispatchWatchError(name string, id uint64, err error) {
 	}
 	m.mu.Unlock()
 	for _, fn := range callbacks {
-		if m.closed.Load() {
+		if !m.sourceActive(name, id) {
 			return
 		}
 		fn(err)

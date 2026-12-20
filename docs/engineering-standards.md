@@ -617,11 +617,13 @@ authoritative Hub checklist.
 
 ### 8.3 Coverage Gate and Race Detection
 
-- `task coverage` **MUST** pass the `COVERAGE=80` gate.
+- The applicable code handoff gate in §8.4 **MUST** pass `task coverage` at
+  `COVERAGE=80`.
 - The example modules **MUST** be excluded from coverage. This holds whatever
   `INCLUDE_EXAMPLES` says.
 - Concurrency-sensitive code — client state, balancer, resolver watch, and the
-  lifecycle runner — **MUST** additionally pass `task test:race`.
+  lifecycle runner — **MUST** pass the strict handoff gate in §8.4, which
+  includes `task test:race`.
 - Changed behaviour **MUST** add regression coverage at the narrowest useful
   layer.
 
@@ -640,9 +642,18 @@ task check:strict     # check + race tests, examples included
 task doctor           # toolchain, pinned tools, git hooks
 ```
 
-- A change **MUST** pass `task check` before handoff.
-- A change touching the runtime hot path or concurrency **MUST** additionally
-  pass `task check:strict`.
+- During development, use the smallest relevant verification: targeted tests
+  and, for concurrency changes, targeted race tests in the affected packages.
+  Do not rerun a full repository gate after each edit. Use a wider check earlier
+  only when the issue cannot be validated locally.
+- Before handoff, code changes **MUST** pass one applicable full gate. Run
+  `task check:strict` for runtime hot path or concurrency changes, or `task check`
+  for other code changes. The strict gate includes `task check` and examples;
+  do not run both gates, or their component checks separately, for the same
+  handoff. If the full gate fails, fix and retest the failing scope before
+  retrying the chosen gate.
+- Documentation-only changes do not require Go gates. Verify the relevant
+  documentation and run `git diff --check`.
 - A change to a `cmd/protoc-gen-*` template **MUST** run `task proto:generate`
   and commit the regenerated output.
 
@@ -712,7 +723,7 @@ A review **MUST** answer these questions:
   `fix`?
 - Were generated files regenerated rather than hand-edited?
 - Are the numbered documents updated on both sides?
-- Which verification commands were run, and did `task check` pass?
+- Which verification commands were run, and did the applicable handoff gate pass?
 - Does the commit message include the body required by §9.2?
 
 ## 10. AI Coding Checklist
@@ -733,8 +744,8 @@ An AI-assisted change is held to the same rules as a human one.
   isolation declaration of §5.3.
 - Before handoff, verify: the smallest responsible package owns the behaviour;
   the prepare-must-not-serve contract holds; contexts, timeouts, error mapping,
-  and cleanup are handled; tests cover the changed surface; and formatting, lint,
-  tests, and coverage pass.
+  and cleanup are handled; tests cover the changed surface; and the applicable
+  handoff verification in §8.4 passes.
 - Report the changed files, the verification commands actually run, and any
   remaining limitation. Do not claim a verification that was not performed.
 - When the repository, its tests, and the requested change disagree, follow the

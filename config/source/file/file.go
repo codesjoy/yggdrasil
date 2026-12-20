@@ -25,18 +25,13 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"time"
 
-	"github.com/codesjoy/pkg/utils/xgo"
 	"github.com/fsnotify/fsnotify"
 	"github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
 
 	"github.com/codesjoy/yggdrasil/v3/config/source"
-	"github.com/codesjoy/yggdrasil/v3/internal/backoff"
 )
-
-var errSourceClosed = errors.New("the file source is closed")
 
 type file struct {
 	mu            sync.Mutex
@@ -109,129 +104,6 @@ func (f *file) Name() string {
 
 func (f *file) Kind() string {
 	return "file"
-}
-
-func (f *file) Watch() (<-chan source.Data, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if !f.enableWatcher {
-		return nil, nil
-	}
-	if f.stopped {
-		return nil, errors.New("the file source is stopped")
-	}
-	if f.watched {
-		return nil, errors.New("file watcher is already enabled")
-	}
-	f.watched = true
-	fw, err := fsnotify.NewWatcher()
-	if err != nil {
-		f.watched = false
-		return nil, err
-	}
-	if err = fw.Add(f.path); err != nil {
-		_ = fw.Close()
-		f.watched = false
-		return nil, err
-	}
-	f.fw = fw
-	change := make(chan source.Data, 1)
-	xgo.Go(func() {
-		defer close(change)
-		for {
-			chg, err := f.watch(change)
-			if err != nil {
-				if errors.Is(err, errSourceClosed) {
-					return
-				}
-				chg = watchError{err: err}
-			}
-			if chg == nil {
-				return
-			}
-			select {
-			case change <- chg:
-			case <-f.exit:
-				return
-			}
-		}
-	})
-	return change, nil
-}
-
-func (f *file) watch(change chan<- source.Data) (source.Data, error) {
-	f.mu.Lock()
-	if f.stopped {
-		f.mu.Unlock()
-		return nil, errSourceClosed
-	}
-	fw := f.fw
-	f.mu.Unlock()
-	if fw == nil {
-		return nil, errSourceClosed
-	}
-	select {
-	case <-f.exit:
-		return nil, errSourceClosed
-	default:
-	}
-	for {
-		select {
-		case event, ok := <-fw.Events:
-			if !ok {
-				return nil, errSourceClosed
-			}
-			if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
-				continue
-			}
-			if event.Op&(fsnotify.Rename|fsnotify.Remove) != 0 {
-				if err := f.reattach(fw, change); err != nil {
-					return nil, err
-				}
-			}
-			return f.Read()
-		case err, ok := <-fw.Errors:
-			if !ok {
-				return nil, errSourceClosed
-			}
-			return nil, err
-		case <-f.exit:
-			return nil, errSourceClosed
-		}
-	}
-}
-
-// Report I/O and interpolation failures through the same channel as parse errors.
-type watchError struct{ err error }
-
-func (watchError) Bytes() []byte         { return nil }
-func (w watchError) Unmarshal(any) error { return w.err }
-
-func (f *file) reattach(fw *fsnotify.Watcher, change chan<- source.Data) error {
-	retry := backoff.Exponential{Config: backoff.Config{
-		BaseDelay: 100 * time.Millisecond, Multiplier: 1.6, Jitter: 0.2, MaxDelay: 5 * time.Second,
-	}}
-	timer := time.NewTimer(time.Millisecond)
-	defer timer.Stop()
-	for attempt := 0; ; attempt++ {
-		select {
-		case <-f.exit:
-			return errSourceClosed
-		case <-timer.C:
-		}
-		err := fw.Add(f.path)
-		if err == nil {
-			return nil
-		}
-		if attempt == 0 && change != nil {
-			select {
-			case change <- watchError{err: err}:
-			case <-f.exit:
-				return errSourceClosed
-			}
-		}
-		timer.Reset(retry.Backoff(attempt))
-	}
 }
 
 func (f *file) Close() error {

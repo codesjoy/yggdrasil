@@ -19,7 +19,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -539,11 +538,7 @@ func (a *App) installConfigWatchLocked() {
 	a.watchStarted = true
 	a.watchMu.Unlock()
 
-	stopWatch := a.opts.configManager.WatchWithError(
-		nil,
-		a.queueConfigSnapshot,
-		a.handleConfigWatchError,
-	)
+	stopWatch := a.opts.configManager.Watch(nil, a.queueConfigSnapshot)
 	a.watchMu.Lock()
 	a.stopWatch = stopWatch
 	go a.runConfigWatcher(a.configStop, a.configWake, a.configDone)
@@ -558,16 +553,6 @@ func (a *App) queueConfigSnapshot(snapshot config.Snapshot) {
 	wake := a.configWake
 	a.watchMu.Unlock()
 	signalChannel(wake)
-}
-
-func (a *App) handleConfigWatchError(err error) {
-	if err == nil {
-		return
-	}
-	_ = a.recordReloadError(wrapAssemblyStageError(
-		"reload",
-		fmt.Errorf("config watch: %w", err),
-	))
 }
 
 func (a *App) wakeConfigWatch() {
