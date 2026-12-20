@@ -659,6 +659,13 @@ task doctor           # toolchain, pinned tools, git hooks
   repository root to test a package tree; `task test MODULES=...` selects whole
   modules, not individual packages. Concurrency changes **SHOULD** additionally
   use targeted race tests in the affected packages.
+- A handoff is a completed implementation delivered for review or integration,
+  creation of a pull request, or an explicit request for final verification. An
+  intermediate commit is not a handoff.
+- A request to create an ordinary commit **MUST NOT**, by itself, trigger
+  `task check`, `task check:strict`, or `task hooks:run-all`. Commit-time
+  validation consists of the staged-file and commit-message hooks configured in
+  `.pre-commit-config.yaml` and the diff analysis required by §9.5.
 - Before handoff, code changes **MUST** pass one applicable full gate. Run
   `task check:strict` for runtime hot path or concurrency changes, or `task check`
   for other code changes. The strict gate includes `task check` and examples;
@@ -735,8 +742,32 @@ A review **MUST** answer these questions:
   `fix`?
 - Were generated files regenerated rather than hand-edited?
 - Are the numbered documents updated on both sides?
-- Which verification commands were run, and did the applicable handoff gate pass?
-- Does the commit message include the body required by §9.2?
+- For a final handoff, which verification commands were run, and did the
+  applicable handoff gate pass?
+- For a commit, was the current diff checked for split boundaries, and does the
+  commit message include the body required by §9.2?
+
+### 9.5 Commit Preparation
+
+- When asked to commit, inspect `git status`, the staged diff, the unstaged diff,
+  and untracked files. Analyze the changes being committed, not the entire dirty
+  worktree.
+- A single commit **MUST** represent one coherent behavior or maintenance
+  change. Code, tests, generated output, and paired documentation for that
+  change **MUST** remain in the same commit.
+- Independent behavior changes, unrelated cleanup, formatting-only changes, and
+  unrelated documentation changes **MUST** be split into separate commits.
+  Generated output **MUST** stay with the generator input that produced it.
+- For each proposed commit, identify the included files or hunks and provide a
+  Conventional Commit title, any required body, and any required breaking-change
+  footer.
+- The body thresholds in §9.2 apply to each actual commit, not to the complete
+  dirty worktree.
+- When one logical commit is present, commit only the files belonging to it.
+  `git commit -a` **MUST NOT** be used.
+- When multiple logical commits are present, present the split before committing.
+  An existing staging state **MUST NOT** be rearranged and commits **MUST NOT**
+  be created until the user accepts the proposed split.
 
 ## 10. AI Coding Checklist
 
@@ -754,6 +785,8 @@ An AI-assisted change is held to the same rules as a human one.
 - Do not add hidden global registration such as `init()` side effects or
   package-level registries, and do not read process globals without the
   isolation declaration of §5.3.
+- When asked to commit, follow §9.5. Do not run a full gate solely to create an
+  ordinary commit.
 - Before handoff, verify: the smallest responsible package owns the behaviour;
   the prepare-must-not-serve contract holds; contexts, timeouts, error mapping,
   and cleanup are handled; tests cover the changed surface; and the applicable

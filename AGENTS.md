@@ -120,6 +120,11 @@ changes. `task check:strict` already includes `task check`; do not run both or
 their component checks separately for the same handoff. Documentation-only
 changes do not require Go gates. See the engineering standard §8.4 for details.
 
+Full gates are final-handoff checks. A request to create an ordinary commit is
+not a handoff and must not trigger `task check`, `task check:strict`, or
+`task hooks:run-all`. The configured git hooks validate only the staged files
+and commit message.
+
 ## Change Workflow
 
 1. Identify the package that owns the behaviour. If no package owns it, that is a
@@ -129,9 +134,24 @@ changes do not require Go gates. See the engineering standard §8.4 for details.
 3. Make the smallest coherent change, reusing existing interfaces.
 4. Add regression coverage at the narrowest useful layer.
 5. Regenerate only when a generator input changed.
-6. Complete verification as described in the "Verification Commands" section.
+6. When the implementation is ready for final handoff, complete verification as
+   described in the "Verification Commands" section.
 7. Review the diff for scope creep and for files that should not be committed.
 8. Summarize with file references and the exact commands that were run.
+
+## Commit Workflow
+
+When asked to commit:
+
+1. Inspect `git status`, the staged diff, the unstaged diff, and untracked files.
+   Do not run a full gate merely because a commit was requested.
+2. Decide whether the changes form one coherent commit or multiple logical
+   commits.
+3. For one commit, prepare the exact title, required body, and footer, then
+   commit only the intended files. Never use `git commit -a`.
+4. For multiple commits, present each file or hunk group, title, body, and
+   footer before committing. Do not rearrange an existing staging state or
+   create the commits until the split is accepted.
 
 ## Commit and Review Rules
 
