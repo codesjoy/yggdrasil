@@ -202,6 +202,15 @@ func cloneRESTConfig(config *rest.Config) *rest.Config {
 	return out
 }
 
+// RESTSecurityProfiles returns a copy of the App-scoped security profile map.
+// A nil snapshot returns an empty map.
+func (s *Snapshot) RESTSecurityProfiles() map[string]security.Profile {
+	if s == nil {
+		return map[string]security.Profile{}
+	}
+	return cloneMap(s.SecurityProfiles)
+}
+
 // RESTMiddlewareProviders returns the App-scoped REST middleware providers.
 func (s *Snapshot) RESTMiddlewareProviders() map[string]rest.Provider {
 	if s == nil {

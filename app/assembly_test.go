@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"reflect"
 	"sync/atomic"
@@ -32,11 +33,14 @@ import (
 
 	internalinstall "github.com/codesjoy/yggdrasil/v3/app/internal/install"
 	yassembly "github.com/codesjoy/yggdrasil/v3/assembly"
+	"github.com/codesjoy/yggdrasil/v3/capabilities"
 	"github.com/codesjoy/yggdrasil/v3/config"
 	"github.com/codesjoy/yggdrasil/v3/config/source/memory"
+	configtest "github.com/codesjoy/yggdrasil/v3/config/testutil"
 	"github.com/codesjoy/yggdrasil/v3/internal/settings"
 	"github.com/codesjoy/yggdrasil/v3/module"
 	"github.com/codesjoy/yggdrasil/v3/transport/runtime/server"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security"
 )
 
 func TestOpenPrepareExposesRuntimeWithoutServing(t *testing.T) {
@@ -286,6 +290,76 @@ func TestRuntimeUnavailableBeforePrepareAndAfterStop(t *testing.T) {
 	require.NotNil(t, app.Runtime())
 	require.NoError(t, app.Stop(context.Background()))
 	require.Nil(t, app.Runtime())
+}
+
+func TestRESTSecurityPrepareErrors(t *testing.T) {
+	buildErr := errors.New("test security provider build failed")
+	for _, tt := range []struct {
+		name     string
+		defined  bool
+		material security.Material
+		cause    error
+		reason   string
+	}{
+		{name: "unknown profile", reason: "undefined security profile"},
+		{
+			name: "build failure", defined: true, cause: buildErr,
+			reason: "cannot build security material",
+		},
+		{
+			name: "invalid material", defined: true,
+			reason: "security material missing request authenticator",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Occupying the REST address also checks failure happens without binding.
+			probe, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = probe.Close() })
+			ct := configtest.New(t)
+			ct.Set("yggdrasil.server.transports", []string{})
+			ct.Set("yggdrasil.admin.governor.host", "127.0.0.1")
+			ct.Set("yggdrasil.admin.governor.port", 0)
+			ct.Set("yggdrasil.transports.http.rest", map[string]any{
+				"host": "127.0.0.1", "port": probe.Addr().(*net.TCPAddr).Port,
+				"security_profile": "gateway",
+			})
+			provider := appRESTSecurityProvider{material: tt.material, cause: tt.cause}
+			if tt.defined {
+				ct.Set("yggdrasil.transports.security.profiles.gateway.type", provider.Type())
+			}
+			a, err := New("rest-security-error", WithConfigManager(ct.Manager()),
+				WithCapabilityRegistrations(CapabilityRegistration{
+					Name: "test.rest.security",
+					Capabilities: func() []module.Capability {
+						return []module.Capability{capabilities.ProvideNamed(
+							capabilities.SecurityProfileProviderSpec, provider.Type(),
+							security.Provider(provider),
+						)}
+					},
+				}))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, a.Stop(context.Background())) })
+			err = a.Prepare(context.Background())
+			var structured *yassembly.Error
+			require.ErrorAs(t, err, &structured)
+			assert.Equal(t, yassembly.ErrRuntimeSurfaceUnavailable, structured.Code)
+			assert.Equal(t, "prepare", structured.Stage)
+			assert.Equal(t, "yggdrasil.transports.http.rest.security_profile",
+				structured.Context["target"])
+			assert.Equal(t, "gateway", structured.Context["profile"])
+			assert.Equal(t, tt.reason, structured.Context["reason"])
+			assert.NotEmpty(t, structured.Context["fix"])
+			assert.NotNil(t, structured.Cause)
+			if tt.cause != nil {
+				assert.ErrorIs(t, err, tt.cause)
+			}
+			diagnostics := a.assemblyDiagnostics()
+			require.NotNil(t, diagnostics.Errors.Prepare)
+			assert.Equal(t, structured.Context, diagnostics.Errors.Prepare.Context)
+			assert.Nil(t, a.opts.server)
+		})
+	}
 }
 
 func TestPrepareFailureCleansUpSynchronously(t *testing.T) {
@@ -847,6 +921,45 @@ func TestDiagnosticsEndpointIncludesAssemblyState(t *testing.T) {
 
 // --- reload ---
 
+func TestRESTSecurityReloadReferenceError(t *testing.T) {
+	a, manager := newInitializedAppWithConfig(t, "rest-security-reload", map[string]any{
+		"yggdrasil": map[string]any{
+			"server": map[string]any{"transports": []string{}},
+			"transports": map[string]any{"http": map[string]any{
+				"rest": map[string]any{"host": "127.0.0.1", "port": 0},
+			}},
+		},
+	})
+	t.Cleanup(func() { require.NoError(t, a.Stop(context.Background())) })
+	a.mu.Lock()
+	a.state = lifecycleStateRunning
+	a.mu.Unlock()
+	baselineHash := a.lastStablePlanHash
+	require.NoError(t, manager.LoadLayer("invalid-rest-security", config.PriorityOverride,
+		memory.NewSource("invalid-rest-security", map[string]any{
+			"yggdrasil": map[string]any{"transports": map[string]any{"http": map[string]any{
+				"rest": map[string]any{"security_profile": "missing"},
+			}}},
+		})))
+	err := a.Reload(context.Background())
+	var structured *yassembly.Error
+	require.ErrorAs(t, err, &structured)
+	assert.Equal(t, yassembly.ErrRuntimeReconcileFailed, structured.Code)
+	assert.Equal(t, "reload", structured.Stage)
+	assert.Equal(t, "yggdrasil.transports.http.rest.security_profile",
+		structured.Context["target"])
+	assert.Equal(t, "missing", structured.Context["profile"])
+	assert.Equal(t, "undefined security profile", structured.Context["reason"])
+	assert.NotEmpty(t, structured.Context["fix"])
+	assert.NotNil(t, structured.Cause)
+	assert.Equal(t, baselineHash, a.lastStablePlanHash)
+	assert.Empty(t, a.opts.resolvedSettings.Transports.Rest.SecurityProfile)
+	diagnostics := a.assemblyDiagnostics()
+	require.NotNil(t, diagnostics.Errors.Reload)
+	assert.Equal(t, structured.Context, diagnostics.Errors.Reload.Context)
+	assert.Nil(t, diagnostics.Errors.Prepare)
+}
+
 func TestReloadWithInstalledBusinessMarksRestartRequired(t *testing.T) {
 	recorder := newTransportRecorder()
 	manager := newTestManager(t, assemblyTestConfig(false))
@@ -1257,4 +1370,25 @@ func TestGovernanceStatus(t *testing.T) {
 		}
 		require.NoError(t, resp.Body.Close())
 	}
+}
+
+type appRESTSecurityProvider struct {
+	material security.Material
+	cause    error
+}
+
+func (appRESTSecurityProvider) Type() string { return "test-rest-security" }
+func (p appRESTSecurityProvider) Compile(name string, _ map[string]any) (security.Profile, error) {
+	return appRESTSecurityProfile{name: name, provider: p}, nil
+}
+
+type appRESTSecurityProfile struct {
+	name     string
+	provider appRESTSecurityProvider
+}
+
+func (p appRESTSecurityProfile) Name() string { return p.name }
+func (p appRESTSecurityProfile) Type() string { return p.provider.Type() }
+func (p appRESTSecurityProfile) Build(security.BuildSpec) (security.Material, error) {
+	return p.provider.material, p.provider.cause
 }

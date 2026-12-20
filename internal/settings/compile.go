@@ -565,6 +565,25 @@ func addClientInterceptorValues(
 	}
 }
 
+type securityProfileReferenceError struct {
+	target  string
+	profile string
+}
+
+func (e *securityProfileReferenceError) Error() string {
+	return fmt.Sprintf("%s references undefined security profile %q", e.target, e.profile)
+}
+
+// DiagnosticContext identifies the invalid configuration reference.
+func (e *securityProfileReferenceError) DiagnosticContext() map[string]string {
+	return map[string]string{
+		"target":  e.target,
+		"profile": e.profile,
+		"reason":  "undefined security profile",
+		"fix":     "define the referenced profile under yggdrasil.transports.security.profiles",
+	}
+}
+
 func validateSecurityProfileReferences(resolved Resolved) error {
 	defined := resolved.Transports.SecurityProfiles
 	check := func(name, key string) error {
@@ -574,7 +593,7 @@ func validateSecurityProfileReferences(resolved Resolved) error {
 		if _, ok := defined[name]; ok {
 			return nil
 		}
-		return fmt.Errorf("%s references undefined security profile %q", key, name)
+		return &securityProfileReferenceError{target: key, profile: name}
 	}
 	if err := check(
 		resolved.Transports.GRPC.Server.SecurityProfile,
@@ -607,6 +626,14 @@ func validateSecurityProfileReferences(resolved Resolved) error {
 		"yggdrasil.transports.http.client.security_profile",
 	); err != nil {
 		return err
+	}
+	if cfg := resolved.Transports.Rest; cfg != nil {
+		if err := check(
+			cfg.SecurityProfile,
+			"yggdrasil.transports.http.rest.security_profile",
+		); err != nil {
+			return err
+		}
 	}
 	for serviceName, cfg := range resolved.Transports.HTTP.ClientServices {
 		if err := check(

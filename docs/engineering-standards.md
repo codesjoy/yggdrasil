@@ -270,8 +270,12 @@ Use this table to choose an extension point:
   `github.com/codesjoy/pkg/basic/xerror`: `xerror.New`, `xerror.NewWithReason`,
   `xerror.Wrap`, `xerror.IsCode`, `xerror.IsReason`, `xerror.ReasonOf`.
 - An error that crosses the wire **MUST** be convertible through `rpc/status`.
-- Framework, planner, and install errors **MUST** use `assembly.Error` with an
-  `assembly.ErrorCode` from `assembly/errors.go`, not an ad-hoc string.
+- Errors exposed at App assembly, planning, and installation boundaries **MUST**
+  use `assembly.Error` with an `assembly.ErrorCode` from `assembly/errors.go`, not
+  an ad-hoc string. Lower-level configuration and transport components **MAY**
+  return their own errors without depending on `assembly`; the App boundary
+  **MUST** preserve their causes and available diagnostic context when converting
+  them, and assign the error code and stage for the current operation.
 - Standard-library sentinels (`errors.New` package variables, `fmt.Errorf` with
   `%w`, `errors.Is`, `errors.As`) **MAY** be used for internal, non-wire errors.
 - A wrapped error **MUST** preserve its cause, through `%w` or `xerror.Wrap`.

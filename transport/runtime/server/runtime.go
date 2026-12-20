@@ -21,6 +21,7 @@ import (
 	"github.com/codesjoy/yggdrasil/v3/rpc/interceptor"
 	"github.com/codesjoy/yggdrasil/v3/transport/gateway/rest"
 	"github.com/codesjoy/yggdrasil/v3/transport/support/marshaler"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security"
 )
 
 func newServer(runtimeSnapshot Runtime) (Server, error) {
@@ -44,6 +45,11 @@ func newServer(runtimeSnapshot Runtime) (Server, error) {
 	if cfg.RestEnabled {
 		s.restEnable = true
 		var err error
+		if profiles, ok := runtimeSnapshot.(interface {
+			RESTSecurityProfiles() map[string]security.Profile
+		}); ok {
+			opts = append(opts, rest.WithSecurityProfiles(profiles.RESTSecurityProfiles()))
+		}
 		if restCfg != nil {
 			supported := restCfg.Marshaler.Support
 			if len(supported) == 0 {

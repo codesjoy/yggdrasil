@@ -27,6 +27,8 @@ import (
 	remote "github.com/codesjoy/yggdrasil/v3/transport"
 	"github.com/codesjoy/yggdrasil/v3/transport/gateway/rest"
 	"github.com/codesjoy/yggdrasil/v3/transport/support/marshaler"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security"
+	ytls "github.com/codesjoy/yggdrasil/v3/transport/support/security/tls"
 )
 
 type testRuntime struct {
@@ -182,4 +184,29 @@ func requireStartFlagSignaledAndClosed(t *testing.T, startFlag <-chan struct{}) 
 		t.Fatal("timeout waiting for startFlag signal")
 	}
 	requireStartFlagClosed(t, startFlag)
+}
+
+type runtimeWithSecurityProfiles struct {
+	*testRuntime
+	profiles map[string]security.Profile
+}
+
+func (r runtimeWithSecurityProfiles) RESTSecurityProfiles() map[string]security.Profile {
+	return r.profiles
+}
+
+type runtimeSecurityProfile struct{}
+
+func (runtimeSecurityProfile) Name() string { return "gateway" }
+func (runtimeSecurityProfile) Type() string { return "test" }
+func (runtimeSecurityProfile) Build(security.BuildSpec) (security.Material, error) {
+	return security.Material{
+		Mode: security.ModeInsecure, RequestAuth: runtimeRequestAuthenticator{},
+	}, nil
+}
+
+type runtimeRequestAuthenticator struct{}
+
+func (runtimeRequestAuthenticator) AuthenticateRequest(r *http.Request) (security.AuthInfo, error) {
+	return ytls.AuthInfo{State: *r.TLS}, nil
 }

@@ -16,11 +16,13 @@ package settings
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
@@ -30,6 +32,7 @@ import (
 
 	"github.com/codesjoy/yggdrasil/v3/config"
 	"github.com/codesjoy/yggdrasil/v3/config/source/memory"
+	configtest "github.com/codesjoy/yggdrasil/v3/config/testutil"
 	"github.com/codesjoy/yggdrasil/v3/discovery/registry"
 	"github.com/codesjoy/yggdrasil/v3/discovery/resolver"
 	"github.com/codesjoy/yggdrasil/v3/internal/backoff"
@@ -340,6 +343,50 @@ func TestCompile_AppliesDefaultsAndMergesOverrides(t *testing.T) {
 	cloned := resolved.Transports.SecurityProfiles
 	cloned["base-creds"] = SecurityProfileSpec{Type: "changed"}
 	require.Equal(t, "insecure", root.Yggdrasil.Transports.Security.Profiles["base-creds"].Type)
+}
+
+func TestSecurityProfileReferences(t *testing.T) {
+	paths := []string{
+		"yggdrasil.transports.http.rest.security_profile",
+		"yggdrasil.transports.grpc.server.security_profile",
+		"yggdrasil.transports.grpc.client.transport.security_profile",
+		"yggdrasil.clients.services.test.transports.grpc.transport.security_profile",
+		"yggdrasil.transports.http.server.security_profile",
+		"yggdrasil.transports.http.client.security_profile",
+		"yggdrasil.clients.services.test.transports.http.security_profile",
+	}
+	for _, path := range paths {
+		for _, name := range []string{"", "gateway", "missing"} {
+			t.Run(path+"/profile="+name, func(t *testing.T) {
+				ct := configtest.New(t)
+				ct.Set(path, name)
+				ct.Set("yggdrasil.transports.security.profiles.gateway.type", "insecure")
+				root, err := NewCatalog(ct.Manager()).Root().Current()
+				require.NoError(t, err)
+				resolved, err := Compile(root)
+				if name == "missing" {
+					var diagnostic interface{ DiagnosticContext() map[string]string }
+					require.ErrorAs(t, err, &diagnostic)
+					fields := diagnostic.DiagnosticContext()
+					assert.Equal(t, path, fields["target"])
+					assert.Equal(t, name, fields["profile"])
+					assert.Equal(t, "undefined security profile", fields["reason"])
+					assert.NotEmpty(t, fields["fix"])
+					assert.NotContains(t, fields, "stage")
+					assert.NotContains(t, fields, "code")
+					assert.EqualError(t, err,
+						fmt.Sprintf("%s references undefined security profile %q", path, name))
+					assert.Nil(t, errors.Unwrap(err))
+					return
+				}
+				require.NoError(t, err)
+				if path == paths[0] {
+					require.NotNil(t, resolved.Transports.Rest)
+					assert.Equal(t, name, resolved.Transports.Rest.SecurityProfile)
+				}
+			})
+		}
+	}
 }
 
 func TestCompile_DeclaredCapabilityBindingsExcludeFrameworkDefaults(t *testing.T) {

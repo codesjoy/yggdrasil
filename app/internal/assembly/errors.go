@@ -16,6 +16,7 @@ package assembly
 
 import (
 	"errors"
+	"maps"
 
 	yassembly "github.com/codesjoy/yggdrasil/v3/assembly"
 )
@@ -171,7 +172,7 @@ func WrapStageError(stage string, err error) error {
 	case "reload":
 		code = yassembly.ErrRuntimeReconcileFailed
 	}
-	return yassembly.NewError(code, stage, err.Error(), err, nil)
+	return yassembly.NewError(code, stage, err.Error(), err, errorDiagnosticContext(err))
 }
 
 // NormalizeError converts any error into a structured assembly error for the given stage.
@@ -187,7 +188,21 @@ func NormalizeError(stage Stage, err error) *yassembly.Error {
 		return clone
 	}
 
-	return yassembly.NewError(DefaultErrorCode(stage), string(stage), err.Error(), err, nil)
+	return yassembly.NewError(
+		DefaultErrorCode(stage), string(stage), err.Error(), err, errorDiagnosticContext(err),
+	)
+}
+
+type diagnosticContextProvider interface {
+	DiagnosticContext() map[string]string
+}
+
+func errorDiagnosticContext(err error) map[string]string {
+	var provider diagnosticContextProvider
+	if errors.As(err, &provider) {
+		return maps.Clone(provider.DiagnosticContext())
+	}
+	return nil
 }
 
 // DefaultErrorCode reports the default error code for one stage.

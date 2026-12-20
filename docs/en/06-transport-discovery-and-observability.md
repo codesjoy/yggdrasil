@@ -184,6 +184,90 @@ socket peer matches `trusted_proxy_cidrs`; the default is an empty list, which
 ignores both headers. Configure every proxy hop and select the first untrusted
 address while walking the forwarded chain from right to left.
 
+### 3.1 TLS, mTLS, and Request Identity
+
+The REST gateway supports the same App-scoped security profiles as RPC
+transports. Select a profile with
+`yggdrasil.transports.http.rest.security_profile`. Without a profile, the
+gateway serves ordinary HTTP and publishes the existing `insecure` peer identity.
+For example, this configuration enables mTLS for both REST RPC and raw HTTP:
+
+```yaml
+yggdrasil:
+  transports:
+    security:
+      profiles:
+        gateway-tls:
+          type: tls
+          config:
+            server:
+              cert_file: <server-certificate.pem>
+              key_file: <server-private-key.pem>
+              client_ca_file: <client-ca.pem>
+              require_client_cert: true
+    http:
+      rest:
+        host: 127.0.0.1
+        port: 8443
+        security_profile: gateway-tls
+```
+
+For server-only TLS, omit `client_ca_file` and `require_client_cert`. The
+gateway builds HTTP server security material during construction; App
+`Prepare` does not bind a listener. `Start` binds TCP and wraps it with TLS.
+An unknown profile, missing request authenticator, unsupported security mode,
+or TLS configuration without a server certificate or certificate callback
+fails before serving. Profile configuration and profile selection changes
+retain the existing restart requirement.
+
+Direct calls to `rest.NewServer` return REST security errors with the original
+provider cause available through `errors.Is` and `errors.As`. They expose
+`DiagnosticContext() map[string]string` with `target`, `profile`, `reason`, and
+`fix`. App converts these failures and invalid profile references to
+`assembly.Error`, preserving the cause and diagnostic fields. Prepare failures
+use `ErrRuntimeSurfaceUnavailable` with stage `prepare`; profile reference
+validation failures during Reload use `ErrRuntimeReconcileFailed` with stage
+`reload`.
+
+Request authentication runs before configured `All`, `RPC`, and `Web`
+middleware. These middleware, REST RPC interceptors and handlers, and raw HTTP
+handlers can all read the same request's `peer.AuthInfo`. For HTTP handlers:
+
+```go
+import (
+    "net/http"
+
+    "github.com/codesjoy/yggdrasil/v3/transport/support/peer"
+    ytls "github.com/codesjoy/yggdrasil/v3/transport/support/security/tls"
+)
+
+func handler(w http.ResponseWriter, r *http.Request) {
+    if p, ok := peer.FromContext(r.Context()); ok {
+        if id := ytls.SPIFFEIDFromPeer(p); id != nil {
+            // Use the client's certificate URI in application authorization.
+            _ = id
+        }
+    }
+    w.WriteHeader(http.StatusNoContent)
+}
+```
+
+In an RPC interceptor, pass its `ctx` to `peer.FromContext` instead. The
+built-in TLS provider takes identity from `r.TLS`; no certificate URI header
+is used. Authentication sees the original connection information. Trusted
+proxy rules affect only the peer address, never certificate identity or local
+connection checks. Request authentication failure returns a generic HTTP 403
+and stops downstream middleware and handlers; invalid mTLS certificates are
+rejected during the TLS handshake.
+
+When constructing a gateway directly, pass compiled profiles with
+`rest.WithSecurityProfiles(map[string]security.Profile{...})` alongside
+`rest.Config{SecurityProfile: "gateway-tls"}`. The server runtime obtains
+profiles from the optional `RESTSecurityProfiles() map[string]security.Profile`
+method, implemented by `Snapshot` with a copy of its App-local map. Existing
+runtime implementations without that method continue to work when no profile
+is selected.
+
 ## 4. Security Profiles
 
 Security follows a Provider -> Profile -> Material pipeline:

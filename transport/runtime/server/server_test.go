@@ -179,6 +179,22 @@ func TestNewAndInitRemoteServer(t *testing.T) {
 	})
 }
 
+func TestRESTSecurityProfilesOptionalRuntime(t *testing.T) {
+	runtime := newTestRuntime()
+	runtime.settings.RestEnabled = true
+	// testRuntime deliberately implements only the original Runtime contract.
+	srv, err := newServer(runtime)
+	require.NoError(t, err)
+	assert.NotNil(t, srv)
+	runtime.restConfig = &restserver.Config{SecurityProfile: "gateway"}
+	srv, err = newServer(runtime)
+	assert.Nil(t, srv)
+	var diagnostic interface{ DiagnosticContext() map[string]string }
+	require.ErrorAs(t, err, &diagnostic)
+	assert.Equal(t, "gateway", diagnostic.DiagnosticContext()["profile"])
+	assert.Equal(t, "security profile not found", diagnostic.DiagnosticContext()["reason"])
+}
+
 func TestInitInterceptorDedupsConfiguredNames(t *testing.T) {
 	var unaryBuildCalls int32
 	var streamBuildCalls int32

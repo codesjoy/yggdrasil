@@ -16,6 +16,7 @@ package assembly
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -35,13 +36,18 @@ func TestNormalizeError(t *testing.T) {
 		require.NotNil(t, result)
 		assert.Equal(t, yassembly.ErrComposeFailed, result.Code)
 		assert.Equal(t, "compose", result.Stage)
+		assert.NotSame(t, original, result)
+		assert.Empty(t, original.Stage)
 	})
 
 	t.Run("plain error wrap", func(t *testing.T) {
-		result := NormalizeError(StagePrepare, errors.New("plain"))
+		original := errors.New("plain")
+		result := NormalizeError(StagePrepare, original)
 		require.NotNil(t, result)
 		assert.Equal(t, yassembly.ErrRuntimeSurfaceUnavailable, result.Code)
 		assert.Equal(t, "prepare", result.Stage)
+		assert.ErrorIs(t, result, original)
+		assert.Nil(t, result.Context)
 	})
 }
 
@@ -97,6 +103,7 @@ func TestWrapStageError(t *testing.T) {
 		var assemblyErr *yassembly.Error
 		require.ErrorAs(t, wrapped, &assemblyErr)
 		assert.Equal(t, "compose", assemblyErr.Stage)
+		assert.Same(t, original, wrapped)
 	})
 
 	t.Run("assembly.Error with existing stage kept", func(t *testing.T) {
@@ -105,15 +112,19 @@ func TestWrapStageError(t *testing.T) {
 		var assemblyErr *yassembly.Error
 		require.ErrorAs(t, wrapped, &assemblyErr)
 		assert.Equal(t, "existing", assemblyErr.Stage)
+		assert.Same(t, original, wrapped)
 	})
 
 	t.Run("plain error wrap", func(t *testing.T) {
-		wrapped := WrapStageError("install", errors.New("plain"))
+		original := errors.New("plain")
+		wrapped := WrapStageError("install", original)
 		require.NotNil(t, wrapped)
 		var assemblyErr *yassembly.Error
 		require.ErrorAs(t, wrapped, &assemblyErr)
 		assert.Equal(t, yassembly.ErrInstallValidationFailed, assemblyErr.Code)
 		assert.Equal(t, "install", assemblyErr.Stage)
+		assert.ErrorIs(t, wrapped, original)
+		assert.Nil(t, assemblyErr.Context)
 	})
 }
 
@@ -197,4 +208,52 @@ func TestErrorStateRecalculateLatest(t *testing.T) {
 		assert.Equal(t, err2, state.Latest)
 		assert.Equal(t, StageCompose, state.LatestStage)
 	})
+}
+
+type diagnosticError struct {
+	cause  error
+	fields map[string]string
+}
+
+func (e *diagnosticError) Error() string                        { return "security material invalid" }
+func (e *diagnosticError) Unwrap() error                        { return e.cause }
+func (e *diagnosticError) DiagnosticContext() map[string]string { return e.fields }
+
+func TestStageErrorDiagnostics(t *testing.T) {
+	for _, stage := range []Stage{StagePrepare, StageReload} {
+		for _, wrapped := range []bool{false, true} {
+			for _, normalize := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/wrapped=%t/normalize=%t", stage, wrapped, normalize),
+					func(t *testing.T) {
+						cause := errors.New("provider failed")
+						source := &diagnosticError{
+							cause: cause,
+							fields: map[string]string{
+								"target":  "yggdrasil.transports.http.rest.security_profile",
+								"profile": "gateway", "reason": "invalid material",
+								"fix": "configure server security material",
+							},
+						}
+						var input error = source
+						if wrapped {
+							input = fmt.Errorf("create REST server: %w", input)
+						}
+						var result *yassembly.Error
+						if normalize {
+							result = NormalizeError(stage, input)
+						} else {
+							require.ErrorAs(t, WrapStageError(string(stage), input), &result)
+						}
+						assert.Equal(t, DefaultErrorCode(stage), result.Code)
+						assert.Equal(t, string(stage), result.Stage)
+						assert.Equal(t, input.Error(), result.Message)
+						assert.Same(t, input, result.Cause)
+						assert.ErrorIs(t, result, cause)
+						assert.Equal(t, source.fields, result.Context)
+						result.Context["profile"] = "changed"
+						assert.Equal(t, "gateway", source.fields["profile"])
+					})
+			}
+		}
+	}
 }

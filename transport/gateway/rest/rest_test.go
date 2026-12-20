@@ -139,6 +139,7 @@ func TestServeMux_StopUsesShutdownTimeoutWhenContextNil(t *testing.T) {
 
 	require.Error(t, stopErr)
 	assert.ErrorIs(t, stopErr, context.DeadlineExceeded)
+	assert.ErrorIs(t, mux.Stop(context.Background()), context.DeadlineExceeded)
 	assert.GreaterOrEqual(t, elapsed, 20*time.Millisecond)
 	assert.Less(t, elapsed, 350*time.Millisecond)
 

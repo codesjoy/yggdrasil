@@ -17,13 +17,25 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	stdtls "crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,11 +47,14 @@ import (
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/codesjoy/yggdrasil/v3/capabilities"
+	configtest "github.com/codesjoy/yggdrasil/v3/config/testutil"
 	"github.com/codesjoy/yggdrasil/v3/internal/instance"
 	"github.com/codesjoy/yggdrasil/v3/internal/remotelog"
 	"github.com/codesjoy/yggdrasil/v3/module"
 	xotel "github.com/codesjoy/yggdrasil/v3/observability/otel"
 	"github.com/codesjoy/yggdrasil/v3/rpc/interceptor"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/peer"
+	ytls "github.com/codesjoy/yggdrasil/v3/transport/support/security/tls"
 )
 
 func isolationConfig(namespace string) map[string]any {
@@ -349,4 +364,115 @@ type failingShutdownTracerProvider struct {
 func (p *failingShutdownTracerProvider) Shutdown(context.Context) error {
 	atomic.AddInt32(p.shutdowns, 1)
 	return p.err
+}
+
+type appGatewayCertificates struct {
+	serverConfig map[string]any
+	clientTLS    *stdtls.Config
+	clientCert   stdtls.Certificate
+}
+
+func newAppGatewayCertificates(t *testing.T) appGatewayCertificates {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	id, err := url.Parse("spiffe://example.test/app-client")
+	require.NoError(t, err)
+	now := time.Now()
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true,
+		KeyUsage:    x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, URIs: []*url.URL{id},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
+	require.NoError(t, err)
+	privateDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: privateDER})
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	require.NoError(t, os.WriteFile(certFile, certPEM, 0o600))
+	require.NoError(t, os.WriteFile(keyFile, keyPEM, 0o600))
+	pair, err := stdtls.X509KeyPair(certPEM, keyPEM)
+	require.NoError(t, err)
+	pool := x509.NewCertPool()
+	require.True(t, pool.AppendCertsFromPEM(certPEM))
+	return appGatewayCertificates{
+		serverConfig: map[string]any{
+			"cert_file": certFile, "key_file": keyFile,
+			"client_ca_file": certFile, "require_client_cert": true,
+		},
+		clientTLS:  &stdtls.Config{MinVersion: stdtls.VersionTLS12, RootCAs: pool},
+		clientCert: pair,
+	}
+}
+
+func TestRESTTLSProfilesAcrossApps(t *testing.T) {
+	certificates := []appGatewayCertificates{
+		newAppGatewayCertificates(t), newAppGatewayCertificates(t),
+	}
+	for i, certs := range certificates {
+		// Keep the configured port occupied throughout Prepare and installation.
+		probe, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = probe.Close() })
+		address := probe.Addr().String()
+		ct := configtest.New(t)
+		ct.Set("yggdrasil.server.transports", []string{})
+		ct.Set("yggdrasil.admin.governor.host", "127.0.0.1")
+		ct.Set("yggdrasil.admin.governor.port", 0)
+		ct.Set("yggdrasil.transports.http.rest", map[string]any{
+			"host": "127.0.0.1", "port": probe.Addr().(*net.TCPAddr).Port,
+			"security_profile": "gateway",
+		})
+		ct.Set("yggdrasil.transports.security.profiles.gateway", map[string]any{
+			"type": "tls", "config": map[string]any{"server": certs.serverConfig},
+		})
+		a, err := New("gateway-app-"+big.NewInt(int64(i)).String(),
+			WithConfigManager(ct.Manager()))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, a.Stop(context.Background())) })
+		require.NoError(t, a.Prepare(context.Background()))
+		profiles := a.Snapshot().RESTSecurityProfiles()
+		require.NotNil(t, profiles["gateway"])
+		delete(profiles, "gateway")
+		require.NoError(t, a.InstallBusiness(&BusinessBundle{
+			RawHTTP: []RawHTTPBinding{{
+				Method: http.MethodGet, Path: "/",
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					p, ok := peer.FromContext(r.Context())
+					assert.True(t, ok)
+					assert.NotNil(t, ytls.SPIFFEIDFromPeer(p))
+					w.WriteHeader(http.StatusNoContent)
+				}),
+			}},
+		}))
+		require.NoError(t, probe.Close())
+		require.NoError(t, a.Start(context.Background()))
+		clientTLS := certs.clientTLS.Clone()
+		clientTLS.Certificates = []stdtls.Certificate{certs.clientCert}
+		transport := &http.Transport{TLSClientConfig: clientTLS}
+		t.Cleanup(transport.CloseIdleConnections)
+		client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+		resp, err := client.Get("https://" + address + "/")
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+		foreignTLS := clientTLS.Clone()
+		foreignTLS.Certificates = []stdtls.Certificate{certificates[1-i].clientCert}
+		foreignTransport := &http.Transport{TLSClientConfig: foreignTLS}
+		t.Cleanup(foreignTransport.CloseIdleConnections)
+		foreignClient := &http.Client{Transport: foreignTransport, Timeout: 5 * time.Second}
+		resp, err = foreignClient.Get("https://" + address + "/")
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		var requestErr *url.Error
+		assert.ErrorAs(t, err, &requestErr)
+		assert.Nil(t, resp)
+	}
 }

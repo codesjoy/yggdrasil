@@ -31,6 +31,8 @@ import (
 	"github.com/codesjoy/yggdrasil/v3/transport/runtime/client"
 	"github.com/codesjoy/yggdrasil/v3/transport/runtime/client/balancer"
 	"github.com/codesjoy/yggdrasil/v3/transport/runtime/server"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security/insecure"
 )
 
 // --- Snapshot nil receiver ---
@@ -120,6 +122,18 @@ func TestSnapshot_NilReceiver(t *testing.T) {
 }
 
 // --- Snapshot.NewRegistry ---
+
+func TestSnapshotRESTSecurityProfiles(t *testing.T) {
+	var empty *Snapshot
+	assert.Empty(t, empty.RESTSecurityProfiles())
+	profile, err := insecure.BuiltinProvider().Compile("gateway", nil)
+	require.NoError(t, err)
+	snapshot := &Snapshot{SecurityProfiles: map[string]security.Profile{"gateway": profile}}
+	profiles := snapshot.RESTSecurityProfiles()
+	assert.Equal(t, profile, profiles["gateway"])
+	delete(profiles, "gateway")
+	assert.Equal(t, profile, snapshot.RESTSecurityProfiles()["gateway"])
+}
 
 func TestSnapshot_NewRegistry(t *testing.T) {
 	t.Run("empty type error", func(t *testing.T) {

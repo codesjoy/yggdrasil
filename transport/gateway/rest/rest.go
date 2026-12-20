@@ -17,6 +17,7 @@ package rest
 
 import (
 	"context"
+	stdtls "crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,7 @@ import (
 	"github.com/codesjoy/yggdrasil/v3/transport/support/listenaddr"
 	"github.com/codesjoy/yggdrasil/v3/transport/support/marshaler"
 	"github.com/codesjoy/yggdrasil/v3/transport/support/peer"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security"
 )
 
 // Config is the configuration for the server.
@@ -48,6 +50,7 @@ type Config struct {
 	Host              string        `mapstructure:"host"`
 	Port              int           `mapstructure:"port"`
 	AdvertiseAddress  string        `mapstructure:"advertise_address"`
+	SecurityProfile   string        `mapstructure:"security_profile"`
 	ReadHeaderTimeout time.Duration `mapstructure:"read_header_timeout" default:"5s"`
 	ReadTimeout       time.Duration `mapstructure:"read_timeout"        default:"15s"`
 	WriteTimeout      time.Duration `mapstructure:"write_timeout"       default:"30s"`
@@ -100,6 +103,8 @@ type ServeMux struct {
 	localAddr net.Addr
 	stopped   bool
 	started   bool
+	stopOnce  sync.Once
+	stopErr   error
 
 	cfg *Config
 
@@ -115,6 +120,8 @@ type ServeMux struct {
 	marshalerRegistry marshaler.Registry
 	middlewareMap     map[string]Provider
 	strictMiddleware  bool
+	securityProfiles  map[string]security.Profile
+	securityMaterial  security.Material
 }
 
 // Option is the option for the server.
@@ -172,6 +179,9 @@ func NewServer(cfg *Config, opts ...Option) (Server, error) {
 	for _, opt := range opts {
 		opt(s)
 	}
+	if err := s.configureSecurity(); err != nil {
+		return nil, err
+	}
 
 	router, rpcRouter, webRouter, err := s.buildRouters()
 	if err != nil {
@@ -185,6 +195,7 @@ func NewServer(cfg *Config, opts ...Option) (Server, error) {
 
 func (s *ServeMux) buildRouters() (chi.Router, chi.Router, chi.Router, error) {
 	r := chi.NewMux()
+	r.Use(s.authenticatePeer)
 	allMiddlewares := dedupStableStrings(s.cfg.Middleware.All)
 	allChain, err := buildMiddlewareChain(
 		s.middlewareMap,
@@ -255,7 +266,6 @@ func (s *ServeMux) RPCHandle(meth, path string, f HandlerFunc) {
 		ctx := r.Context()
 		ctx = metadata.WithStreamContext(ctx)
 		ctx = metadata.WithInContext(ctx, s.extractInMetadata(r))
-		ctx = peer.WithContext(ctx, s.getPeer(r))
 		r = r.WithContext(ctx)
 		res, err := f(w, r)
 		if err != nil {
@@ -319,6 +329,9 @@ func (s *ServeMux) Start() error {
 		s.listener = nil
 		return err
 	}
+	if s.securityMaterial.Mode == security.ModeTLS {
+		lis = stdtls.NewListener(lis, s.securityMaterial.ServerTLS.Clone())
+	}
 	s.info.address = boundAddress
 	s.info.advertiseAddress = advertiseAddress
 	s.listener = lis
@@ -353,16 +366,25 @@ func dedupStableStrings(values []string) []string {
 
 // Serve serves the server.
 func (s *ServeMux) Serve() error {
-	if !s.started || s.svr == nil {
+	s.mu.Lock()
+	started, svr, listener := s.started, s.svr, s.listener
+	s.mu.Unlock()
+	if !started || svr == nil {
 		return errors.New("server is not initialized")
 	}
-	return s.svr.Serve(s.listener)
+	return svr.Serve(listener)
 }
 
 // Stop stops the server.
 func (s *ServeMux) Stop(ctx context.Context) error {
+	s.stopOnce.Do(func() { s.stopErr = s.stop(ctx) })
+	return s.stopErr
+}
+
+func (s *ServeMux) stop(ctx context.Context) error {
 	s.mu.Lock()
 	svr := s.svr
+	listener := s.listener
 	timeout := time.Duration(0)
 	if s.cfg != nil {
 		timeout = s.cfg.ShutdownTimeout
@@ -381,7 +403,14 @@ func (s *ServeMux) Stop(ctx context.Context) error {
 			ctx = context.Background()
 		}
 	}
-	return svr.Shutdown(ctx)
+	err := svr.Shutdown(ctx)
+	// Shutdown only closes listeners already registered by Serve.
+	if listener != nil {
+		if closeErr := listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+			err = errors.Join(err, closeErr)
+		}
+	}
+	return err
 }
 
 // Info returns the server info.

@@ -16,16 +16,26 @@ package server
 
 import (
 	"context"
+	stdtls "crypto/tls"
+	"crypto/x509"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/codesjoy/yggdrasil/v3/rpc/interceptor"
 	"github.com/codesjoy/yggdrasil/v3/rpc/metadata"
 	"github.com/codesjoy/yggdrasil/v3/rpc/stream"
+	"github.com/codesjoy/yggdrasil/v3/transport/gateway/rest"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/peer"
+	"github.com/codesjoy/yggdrasil/v3/transport/support/security"
+	ytls "github.com/codesjoy/yggdrasil/v3/transport/support/security/tls"
 )
 
 func TestServerProcessUnaryRPC(t *testing.T) {
@@ -279,4 +289,55 @@ func TestHandleStreamConcurrentWithLateRegister(t *testing.T) {
 	s.mu.RUnlock()
 	assert.False(t, exists)
 	assert.Error(t, registerErr)
+}
+
+func TestRESTInterceptorAndHandlerKeepPeerIdentity(t *testing.T) {
+	runtime := newTestRuntime()
+	runtime.settings.RestEnabled = true
+	runtime.restConfig = &rest.Config{SecurityProfile: "gateway"}
+	srv, err := newServer(runtimeWithSecurityProfiles{
+		testRuntime: runtime,
+		profiles:    map[string]security.Profile{"gateway": runtimeSecurityProfile{}},
+	})
+	require.NoError(t, err)
+	s := srv.(*server)
+	const identity = "spiffe://example.test/runtime-client"
+	id, err := url.Parse(identity)
+	require.NoError(t, err)
+	var interceptorPeer *peer.Peer
+	s.unaryInterceptor = func(ctx context.Context, req any, _ *interceptor.UnaryServerInfo,
+		handler interceptor.UnaryHandler,
+	) (any, error) {
+		p, ok := peer.FromContext(ctx)
+		require.True(t, ok)
+		require.NotNil(t, ytls.SPIFFEIDFromPeer(p))
+		assert.Equal(t, identity, ytls.SPIFFEIDFromPeer(p).String())
+		interceptorPeer = p
+		return handler(ctx, req)
+	}
+	called := false
+	s.RegisterRestService(&RestServiceDesc{
+		HandlerType: (*TestService)(nil),
+		Methods: []RestMethodDesc{{
+			Method: http.MethodGet, Path: "/identity",
+			Handler: func(_ http.ResponseWriter, r *http.Request, _ any,
+				unary interceptor.UnaryServerInterceptor,
+			) (any, error) {
+				return unary(r.Context(), nil, &interceptor.UnaryServerInfo{},
+					func(ctx context.Context, _ any) (any, error) {
+						p, ok := peer.FromContext(ctx)
+						require.True(t, ok)
+						assert.Same(t, interceptorPeer, p)
+						called = true
+						return wrapperspb.String("ok"), nil
+					})
+			},
+		}},
+	}, &TestServiceImpl{})
+	req := httptest.NewRequest(http.MethodGet, "https://example.test/identity", nil)
+	req.TLS = &stdtls.ConnectionState{PeerCertificates: []*x509.Certificate{{URIs: []*url.URL{id}}}}
+	rec := httptest.NewRecorder()
+	s.restSvr.(http.Handler).ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.True(t, called)
 }
