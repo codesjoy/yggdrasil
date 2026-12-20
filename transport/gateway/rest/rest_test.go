@@ -436,6 +436,20 @@ func TestServeMux_ExtractInMetadata_MissingAcceptHeader(t *testing.T) {
 	assert.Equal(t, 0, md.Len())
 }
 
+func TestServeMux_ExtractInMetadata_AcceptHeaderWithoutPrefixedMetadata(t *testing.T) {
+	mux := &ServeMux{
+		acceptHeaders: []string{"X-Custom-Header"},
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("X-Custom-Header", "value")
+
+	var md metadata.MD
+	require.NotPanics(t, func() {
+		md = mux.extractInMetadata(r)
+	})
+	assert.Equal(t, []string{"value"}, md.Get("x-custom-header"))
+}
+
 func TestServeMux_GetPeer_XForwardedFor(t *testing.T) {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)

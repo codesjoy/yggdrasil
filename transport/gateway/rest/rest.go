@@ -440,6 +440,9 @@ func cloneStringMap(in map[string]string) map[string]string {
 
 func (s *ServeMux) extractInMetadata(r *http.Request) metadata.MD {
 	md := transportmeta.ExtractMetadata(r.Header, MetadataHeaderPrefix)
+	if md == nil {
+		md = metadata.MD{}
+	}
 	for _, item := range s.acceptHeaders {
 		vals := r.Header.Values(item)
 		if vals == nil {
